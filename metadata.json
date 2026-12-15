@@ -1,0 +1,8 @@
+{
+  "name": "TeamFlow AI",
+  "description": "AI-Powered Team Project Manager with structured roadmap generation, task tracking, GitHub commit integration, document Q&A, and live team activity.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
