@@ -1,670 +1,581 @@
-import React, { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  FileText,
   Loader2,
   Plus,
+  RefreshCw,
   Sparkles,
   Trash2,
-  Upload,
 } from 'lucide-react';
-import type {
-  DocumentChunk,
-  GeneratedDraftPhase,
-  GeneratedDraftTask,
-  Project,
-  ProjectDocument,
-  TaskPriority,
-  UserProfile,
-} from '../types';
-
-import { getAccessToken } from '../lib/supabase';
+import type { Project, ProjectPhase, ProjectTask, TaskPriority } from '../types';
+import {
+  ApiError,
+  callN8nEndpoint,
+  createDraftPhase,
+  createTask,
+  deleteTask,
+  discardDraftPlan,
+  fetchDraftPlan,
+  updatePhaseName,
+  updateProject,
+  updateTask,
+} from '../lib/supabaseService';
 
 interface AiRoadmapTabProps {
   project: Project;
-  currentUser: UserProfile;
-  isLiveBackend: boolean;
-  existingTaskCount: number;
-  documents: ProjectDocument[];
-  documentChunks: DocumentChunk[];
-  onSaveSynopsis: (projectId: string, ideaSynopsis: string) => void;
-  onUploadDocument: (projectId: string, file: File) => Promise<void>;
-  onConfirmPlan: (projectId: string, phases: GeneratedDraftPhase[]) => Promise<void> | void;
-  onGoToTasks: () => void;
+  isOwner: boolean;
+  onUnauthorized: () => void;
+  onPlanConfirmed: () => Promise<void>;
 }
 
 export function AiRoadmapTab({
   project,
-  currentUser,
-  isLiveBackend,
-  existingTaskCount,
-  documents,
-  documentChunks,
-  onSaveSynopsis,
-  onUploadDocument,
-  onConfirmPlan,
-  onGoToTasks,
+  isOwner,
+  onUnauthorized,
+  onPlanConfirmed,
 }: AiRoadmapTabProps) {
-  const [ideaText, setIdeaText] = useState(project.ideaSynopsis);
+  const [ideaText, setIdeaText] = useState(project.idea_text ?? '');
+  const [draftPhases, setDraftPhases] = useState<ProjectPhase[]>([]);
+  const [draftTasks, setDraftTasks] = useState<ProjectTask[]>([]);
+  const [loadingDrafts, setLoadingDrafts] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [savingId, setSavingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [usedSources, setUsedSources] = useState<string[]>([]);
-  const [draftPhases, setDraftPhases] = useState<GeneratedDraftPhase[]>([]);
-  const [expandedPhases, setExpandedPhases] = useState<Record<string, boolean>>({});
-  const [confirmedSuccess, setConfirmedSuccess] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const isLeader = currentUser.role === 'leader' || project.ownerId === currentUser.id;
-  const projectDocs = documents.filter((d) => d.projectId === project.id && d.status === 'indexed');
-  const projectChunks = documentChunks.filter((c) => c.projectId === project.id);
+  useEffect(() => {
+    setIdeaText(project.idea_text ?? '');
+  }, [project.project_id, project.idea_text]);
 
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError(null);
-    setUploadingDoc(true);
+  const loadDrafts = useCallback(async () => {
+    setLoadingDrafts(true);
     try {
-      await onUploadDocument(project.id, file);
+      const { phases, tasks } = await fetchDraftPlan(project.project_id);
+      setDraftPhases(phases);
+      setDraftTasks(tasks);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Document upload failed.');
+      setError(err instanceof Error ? err.message : 'Unable to load draft plan.');
     } finally {
-      setUploadingDoc(false);
-      e.target.value = '';
+      setLoadingDrafts(false);
     }
-  };
+  }, [project.project_id]);
 
-  const normalizeExternalPhases = (rawPhases: unknown): GeneratedDraftPhase[] => {
-    if (!Array.isArray(rawPhases)) return [];
-    let counter = existingTaskCount;
-    return rawPhases
-      .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
-      .map((p, idx) => {
-        const rawTasks = Array.isArray(p.tasks) ? p.tasks : [];
-        const tasks: GeneratedDraftTask[] = rawTasks
-          .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
-          .map((t) => {
-            counter += 1;
-            const pr = String(t.priority ?? 'medium').toLowerCase();
-            const priority: TaskPriority = pr === 'high' || pr === 'low' ? pr : 'medium';
-            const hrs = Number(t.effort_hours ?? t.effortHours ?? t.estimated_effort ?? 4);
-            return {
-              id: typeof t.id === 'string' ? t.id : crypto.randomUUID(),
-              taskCode:
-                typeof t.task_code === 'string'
-                  ? t.task_code
-                  : typeof t.taskCode === 'string'
-                    ? t.taskCode
-                    : `TASK-${String(counter).padStart(2, '0')}`,
-              title: String(t.title ?? 'Untitled task').trim(),
-              description: String(t.description ?? '').trim(),
-              priority,
-              effortHours: Number.isFinite(hrs) && hrs > 0 ? Math.round(hrs) : 4,
-              dependencies: Array.isArray(t.dependencies)
-                ? t.dependencies.filter((d): d is string => typeof d === 'string')
-                : [],
-            };
-          });
-        return {
-          id: typeof p.id === 'string' ? p.id : crypto.randomUUID(),
-          name: String(p.name ?? p.phase_name ?? `Phase ${idx + 1}`).trim(),
-          description: String(p.description ?? '').trim(),
-          order: Number(p.order ?? p.phase_order ?? idx + 1),
-          tasks,
-        };
-      })
-      .filter((p) => p.tasks.length > 0);
-  };
+  useEffect(() => {
+    void loadDrafts();
+  }, [loadDrafts]);
 
-  const handleGenerate = async () => {
+  const handleGeneratePlan = async () => {
     setError(null);
-    setConfirmedSuccess(null);
-    if (!ideaText.trim() && projectChunks.length === 0) {
-      setError('Enter a project idea/synopsis or upload a PDF/TXT document before generating.');
+    setSuccessMessage(null);
+
+    const trimmedIdea = ideaText.trim();
+    if (!trimmedIdea) {
+      setError('Enter your project idea or synopsis before generating a roadmap.');
       return;
     }
 
-    onSaveSynopsis(project.id, ideaText.trim());
     setGenerating(true);
-
     try {
-      const token = isLiveBackend ? await getAccessToken() : null;
-      const endpoint = token ? '/api/n8n/generate-plan' : '/api/generate-plan';
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
+      // Save latest synopsis to the project row if owner
+      if (isOwner && trimmedIdea !== (project.idea_text ?? '')) {
+        await updateProject(project.project_id, { idea_text: trimmedIdea });
       }
 
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          project_id: project.id,
-          projectId: project.id,
-          title: project.title,
-          description: project.description,
-          idea: ideaText.trim(),
-          ideaSynopsis: ideaText.trim(),
-          existingTaskCount,
-          documentChunks: projectChunks.map((c) => ({
-            sourceName: c.sourceName,
-            chunkIndex: c.chunkIndex,
-            content: c.content,
-          })),
-        }),
-      });
+      await callN8nEndpoint(
+        'generate-plan',
+        {
+          project_id: project.project_id,
+          idea_text: trimmedIdea,
+        },
+        onUnauthorized,
+      );
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to generate AI roadmap.');
-      }
-
-      const rawPhases = data.phases ?? data.plan?.phases ?? data.data?.phases ?? [];
-      const phases = normalizeExternalPhases(rawPhases);
-      if (phases.length === 0) {
-        throw new Error('The AI workflow returned no phases or tasks.');
-      }
-
-      setDraftPhases(phases);
-      setUsedSources(Array.isArray(data.usedSources) ? data.usedSources : []);
-      const openMap: Record<string, boolean> = {};
-      phases.forEach((p) => {
-        openMap[p.id] = true;
-      });
-      setExpandedPhases(openMap);
+      // Load newly inserted is_draft = true rows from Supabase into the review screen
+      await loadDrafts();
+      setSuccessMessage(
+        'Draft roadmap generated. Review or edit any phase or task below, then confirm to publish.',
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not reach AI roadmap service.');
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to generate AI plan.');
+      }
     } finally {
       setGenerating(false);
     }
   };
 
-  const renumberDraftTasks = (phases: GeneratedDraftPhase[]): GeneratedDraftPhase[] => {
-    let counter = existingTaskCount;
-    return phases.map((phase, idx) => ({
-      ...phase,
-      order: idx + 1,
-      tasks: phase.tasks.map((task) => {
-        counter += 1;
-        return {
-          ...task,
-          taskCode: `TASK-${String(counter).padStart(2, '0')}`,
-        };
-      }),
-    }));
-  };
-
-  const updatePhaseField = (phaseId: string, field: 'name' | 'description', value: string) => {
-    setDraftPhases((prev) =>
-      prev.map((p) => (p.id === phaseId ? { ...p, [field]: value } : p)),
-    );
-  };
-
-  const updateTaskField = <K extends keyof GeneratedDraftTask>(
-    phaseId: string,
-    taskId: string,
-    field: K,
-    value: GeneratedDraftTask[K],
-  ) => {
-    setDraftPhases((prev) =>
-      prev.map((p) =>
-        p.id === phaseId
-          ? {
-              ...p,
-              tasks: p.tasks.map((t) => (t.id === taskId ? { ...t, [field]: value } : t)),
-            }
-          : p,
-      ),
-    );
-  };
-
-  const removeTask = (phaseId: string, taskId: string) => {
-    setDraftPhases((prev) =>
-      renumberDraftTasks(
-        prev.map((p) =>
-          p.id === phaseId ? { ...p, tasks: p.tasks.filter((t) => t.id !== taskId) } : p,
-        ),
-      ),
-    );
-  };
-
-  const addTaskToPhase = (phaseId: string) => {
-    const newTask: GeneratedDraftTask = {
-      id: crypto.randomUUID(),
-      taskCode: 'TASK-00',
-      title: 'New development task',
-      description: 'Specify deliverables and verification criteria.',
-      priority: 'medium',
-      effortHours: 4,
-      dependencies: [],
-    };
-    setDraftPhases((prev) =>
-      renumberDraftTasks(
-        prev.map((p) => (p.id === phaseId ? { ...p, tasks: [...p.tasks, newTask] } : p)),
-      ),
-    );
-    setExpandedPhases((prev) => ({ ...prev, [phaseId]: true }));
-  };
-
-  const addNewPhase = () => {
-    const phaseId = crypto.randomUUID();
-    const nextPhase: GeneratedDraftPhase = {
-      id: phaseId,
-      name: `Phase ${draftPhases.length + 1}: New Milestone`,
-      description: 'Define deliverables for this phase.',
-      order: draftPhases.length + 1,
-      tasks: [
-        {
-          id: crypto.randomUUID(),
-          taskCode: 'TASK-00',
-          title: 'Initial milestone task',
-          description: 'Describe technical scope.',
-          priority: 'medium',
-          effortHours: 4,
-          dependencies: [],
-        },
-      ],
-    };
-    setDraftPhases((prev) => renumberDraftTasks([...prev, nextPhase]));
-    setExpandedPhases((prev) => ({ ...prev, [phaseId]: true }));
-  };
-
-  const handleConfirm = async () => {
-    if (draftPhases.length === 0) return;
+  const handleConfirmPlan = async () => {
     setError(null);
+    setSuccessMessage(null);
     setConfirming(true);
     try {
-      const token = isLiveBackend ? await getAccessToken() : null;
-      const endpoint = token ? '/api/n8n/confirm-plan' : '/api/confirm-plan';
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          project_id: project.id,
-          projectId: project.id,
-          phases: draftPhases.map((p) => ({
-            ...p,
-            tasks: p.tasks.map((t) => ({
-              ...t,
-              task_code: t.taskCode,
-              effort_hours: t.effortHours,
-            })),
-          })),
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Could not confirm plan.');
-      }
-
-      const confirmedPhases: GeneratedDraftPhase[] =
-        Array.isArray(data.phases) && data.phases.length > 0
-          ? normalizeExternalPhases(data.phases)
-          : draftPhases;
-      const totalAdded = confirmedPhases.reduce((acc, p) => acc + p.tasks.length, 0);
-      await onConfirmPlan(project.id, confirmedPhases);
-      setDraftPhases([]);
-      setConfirmedSuccess(
-        `Confirmed ${confirmedPhases.length} phases and activated ${totalAdded} tasks in ${project.title}.`,
+      await callN8nEndpoint(
+        'confirm-plan',
+        {
+          project_id: project.project_id,
+        },
+        onUnauthorized,
       );
+      setDraftPhases([]);
+      setDraftTasks([]);
+      setSuccessMessage('Roadmap confirmed. Tasks are now active in your project board.');
+      await onPlanConfirmed();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to confirm roadmap.');
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to confirm plan.');
+      }
     } finally {
       setConfirming(false);
     }
   };
 
-  const totalDraftTasks = draftPhases.reduce((sum, p) => sum + p.tasks.length, 0);
-  const totalDraftHours = draftPhases.reduce(
-    (sum, p) => sum + p.tasks.reduce((tSum, t) => tSum + (Number(t.effortHours) || 0), 0),
-    0,
-  );
+  const handleDiscardDrafts = async () => {
+    setError(null);
+    setSuccessMessage(null);
+    setSavingId('discard');
+    try {
+      await discardDraftPlan(project.project_id);
+      setDraftPhases([]);
+      setDraftTasks([]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to discard draft plan.');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handlePhaseNameBlur = async (phase: ProjectPhase, nextName: string) => {
+    const trimmed = nextName.trim();
+    if (!trimmed || trimmed === phase.phase_name) return;
+    setSavingId(phase.phase_id);
+    try {
+      await updatePhaseName(phase.phase_id, trimmed);
+      setDraftPhases((prev) =>
+        prev.map((p) => (p.phase_id === phase.phase_id ? { ...p, phase_name: trimmed } : p)),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update phase name.');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleTaskFieldSave = async (
+    task: ProjectTask,
+    updates: Partial<Pick<ProjectTask, 'title' | 'description' | 'priority' | 'estimated_effort'>>,
+  ) => {
+    setSavingId(task.task_id);
+    setDraftTasks((prev) =>
+      prev.map((t) => (t.task_id === task.task_id ? { ...t, ...updates } : t)),
+    );
+    try {
+      await updateTask(task.task_id, updates);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save draft task changes.');
+      await loadDrafts();
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleDeleteDraftTask = async (taskId: string) => {
+    setSavingId(taskId);
+    try {
+      await deleteTask(taskId);
+      setDraftTasks((prev) => prev.filter((t) => t.task_id !== taskId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove draft task.');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleAddDraftPhase = async () => {
+    setError(null);
+    setSavingId('add-phase');
+    try {
+      const nextOrder =
+        draftPhases.reduce((max, p) => Math.max(max, p.phase_order), 0) + 1;
+      const created = await createDraftPhase(
+        project.project_id,
+        `Phase ${nextOrder}`,
+        nextOrder,
+      );
+      setDraftPhases((prev) => [...prev, created]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to add draft phase.');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleAddDraftTask = async (phaseId: string) => {
+    setError(null);
+    setSavingId(`add-task-${phaseId}`);
+    try {
+      const nextNum = draftTasks.length + 1;
+      const code = `TASK-${String(nextNum).padStart(2, '0')}`;
+      const created = await createTask({
+        project_id: project.project_id,
+        phase_id: phaseId,
+        task_code: code,
+        title: 'New draft task',
+        description: null,
+        assigned_to: null,
+        priority: 'medium',
+        due_date: null,
+        estimated_effort: 2,
+        task_order: nextNum,
+        is_draft: true,
+      });
+      setDraftTasks((prev) => [...prev, created]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to add draft task.');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const hasDraft = draftPhases.length > 0 || draftTasks.length > 0;
 
   return (
     <div className="space-y-6">
-      {/* Input & Generation Card */}
-      <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
-        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+      {/* Idea Input Card (Text Input Only) */}
+      <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
           <div>
-            <h2 className="text-lg font-bold text-slate-900">AI Project Planning</h2>
-            <p className="mt-1 text-sm text-slate-600">
-              Enter your project idea or attach a PDF/TXT proposal. Review and edit every phase and task before confirming.
+            <h2 className="text-base font-bold text-[#0B132B]">AI Project Planner</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Describe your project scope and deliverables in plain text. Generating a plan can take
+              up to 30 seconds.
             </p>
           </div>
-          {!isLeader && (
-            <p className="text-xs font-medium text-amber-700 shrink-0">
-              Read-only · Team Leader confirms roadmaps
-            </p>
+          {!isOwner && (
+            <span className="text-xs font-medium text-slate-500">
+              Only the project owner can edit and confirm plans
+            </span>
           )}
         </div>
 
-        <div className="mt-5">
-          <label htmlFor="roadmap-synopsis" className="block text-sm font-medium text-slate-700 mb-1.5">
-            Project idea or synopsis
-          </label>
-          <textarea
-            id="roadmap-synopsis"
-            rows={4}
-            value={ideaText}
-            onChange={(e) => setIdeaText(e.target.value)}
-            placeholder="Describe what your five-member team is building, target users, core modules, integrations, and constraints..."
-            className="w-full p-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-          />
-        </div>
-
-        {/* Attached Proposal Context + Actions */}
-        <div className="mt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pt-4 border-t border-slate-100">
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-            <label className="h-10 px-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-2 cursor-pointer transition-colors">
-              {uploadingDoc ? (
-                <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
-              ) : (
-                <Upload className="h-4 w-4 text-slate-500" />
-              )}
-              <span>{uploadingDoc ? 'Indexing document...' : 'Upload PDF / TXT'}</span>
-              <input
-                type="file"
-                accept=".pdf,.txt,.md,application/pdf,text/plain"
-                onChange={handleFileSelect}
-                disabled={uploadingDoc}
-                className="hidden"
-              />
-            </label>
-
-            {projectDocs.length > 0 && (
-              <span className="inline-flex items-center gap-1.5 text-slate-600">
-                <FileText className="h-3.5 w-3.5 text-blue-600" />
-                <span>
-                  {projectDocs.length} indexed {projectDocs.length === 1 ? 'document' : 'documents'} (
-                  {projectChunks.length} chunks ready)
-                </span>
-              </span>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={handleGenerate}
-            disabled={generating || !isLeader}
-            className="h-11 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {generating ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Generating AI Roadmap...</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-4 w-4" />
-                <span>Generate AI Roadmap</span>
-              </>
-            )}
-          </button>
-        </div>
+        <label
+          htmlFor="project-idea-input"
+          className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+        >
+          Project Idea & Synopsis
+        </label>
+        <textarea
+          id="project-idea-input"
+          rows={5}
+          value={ideaText}
+          disabled={generating}
+          onChange={(e) => setIdeaText(e.target.value)}
+          placeholder="Describe your application goals, modules, user roles, tech stack, and milestones..."
+          className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/15 disabled:bg-slate-50"
+        />
 
         {error && (
-          <div className="mt-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700 flex items-start gap-2.5">
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+          <div className="mt-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-800 flex items-start gap-2.5">
+            <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
         )}
 
-        {confirmedSuccess && (
-          <div className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
-              <span>{confirmedSuccess}</span>
+        {successMessage && (
+          <div className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-900 flex items-start gap-2.5">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+            <span>{successMessage}</span>
+          </div>
+        )}
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            disabled={generating || confirming}
+            onClick={handleGeneratePlan}
+            className="inline-flex items-center gap-2 rounded-xl bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60 transition-colors cursor-pointer"
+          >
+            {generating ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Generating Roadmap (up to 30s)...
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-4 w-4" />
+                {hasDraft ? 'Regenerate AI Plan' : 'Generate AI Roadmap'}
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={loadingDrafts || generating}
+            onClick={() => void loadDrafts()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingDrafts ? 'animate-spin' : ''}`} />
+            Reload Drafts
+          </button>
+        </div>
+
+        {generating && (
+          <div className="mt-4 rounded-xl bg-blue-50 border border-blue-200 px-4 py-3.5 flex items-center gap-3 text-sm text-blue-950">
+            <Loader2 className="h-4 w-4 text-[#2563EB] animate-spin shrink-0" />
+            <div>
+              <p className="font-semibold">Generating phases and tasks via n8n...</p>
+              <p className="text-xs text-blue-800 mt-0.5">
+                Please keep this tab open. This typically finishes within 10–30 seconds.
+              </p>
             </div>
-            <button
-              type="button"
-              onClick={onGoToTasks}
-              className="text-xs font-semibold text-emerald-900 underline underline-offset-2 shrink-0 cursor-pointer"
-            >
-              Assign active tasks
-            </button>
           </div>
         )}
       </section>
 
-      {/* Generating Skeleton */}
-      {generating && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-          <div className="flex items-center gap-3">
-            <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
-            <div>
-              <p className="text-sm font-semibold text-slate-900">
-                Analyzing scope and structuring phases...
-              </p>
-              <p className="text-xs text-slate-500">
-                Validating structured JSON output and numbering TASK-XX identifiers
-              </p>
-            </div>
+      {/* Draft Plan Review Screen (exclusively displays is_draft = true rows) */}
+      <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-slate-100">
+          <div>
+            <h3 className="text-base font-bold text-[#0B132B]">Draft Plan Review</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Draft phases and tasks stay hidden from the rest of the workspace until you confirm
+              the plan.
+            </p>
           </div>
-          <div className="space-y-3 pt-2">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="h-16 rounded-xl bg-slate-100 animate-pulse" />
-            ))}
-          </div>
-        </div>
-      )}
 
-      {/* Editable Draft Roadmap Review */}
-      {!generating && draftPhases.length > 0 && (
-        <section className="space-y-4">
-          {/* Review Toolbar */}
-          <div className="bg-[#0B132B] text-white rounded-2xl p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div>
-              <p className="text-xs font-medium text-blue-300">
-                Draft Roadmap Ready for Leader Review · Not Active Yet
-              </p>
-              <h3 className="mt-1 text-lg font-bold text-white">
-                {draftPhases.length} Phases · {totalDraftTasks} Tasks ·{' '}
-                <span className="font-mono tabular-nums">{totalDraftHours}h</span> estimated
-              </h3>
-              {usedSources.length > 0 && (
-                <p className="mt-1 text-xs text-slate-300">
-                  Grounded with: {usedSources.join(', ')}
-                </p>
+          {hasDraft && (
+            <div className="flex flex-wrap items-center gap-2">
+              {isOwner && (
+                <button
+                  type="button"
+                  disabled={savingId === 'add-phase' || confirming}
+                  onClick={handleAddDraftPhase}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Phase
+                </button>
               )}
-            </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+              {isOwner && (
+                <button
+                  type="button"
+                  disabled={savingId === 'discard' || confirming}
+                  onClick={handleDiscardDrafts}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Discard Draft
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={addNewPhase}
-                className="h-11 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="h-4 w-4" />
-                <span>Add Phase</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setDraftPhases([])}
-                className="h-11 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-medium cursor-pointer whitespace-nowrap"
-              >
-                Discard Draft
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirm}
-                disabled={confirming || totalDraftTasks === 0}
-                className="h-11 px-5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                disabled={confirming || generating}
+                onClick={handleConfirmPlan}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#0B132B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1A274A] disabled:opacity-60 cursor-pointer"
               >
                 {confirming ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Confirming...
+                  </>
                 ) : (
-                  <CheckCircle2 className="h-4 w-4" />
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Confirm Plan
+                  </>
                 )}
-                <span>Confirm Plan</span>
               </button>
             </div>
+          )}
+        </div>
+
+        {loadingDrafts ? (
+          <div className="py-12 flex items-center justify-center gap-2 text-sm text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" />
+            Loading draft roadmap...
           </div>
-
-          {/* Expandable Phase Cards */}
-          <div className="space-y-4">
-            {draftPhases.map((phase) => {
-              const isOpen = expandedPhases[phase.id] ?? true;
-              const phaseHours = phase.tasks.reduce((acc, t) => acc + (Number(t.effortHours) || 0), 0);
-
+        ) : !hasDraft ? (
+          <div className="py-10 text-center">
+            <Sparkles className="h-7 w-7 text-slate-300 mx-auto" />
+            <p className="mt-2 text-sm font-semibold text-slate-700">No draft plan pending review</p>
+            <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
+              Enter your project synopsis above and click &ldquo;Generate AI Roadmap&rdquo; to
+              create draft phases and numbered tasks here.
+            </p>
+          </div>
+        ) : (
+          <div className="mt-5 space-y-5">
+            {draftPhases.map((phase, idx) => {
+              const phaseTasks = draftTasks.filter((t) => t.phase_id === phase.phase_id);
               return (
                 <div
-                  key={phase.id}
-                  className="bg-white border border-slate-200 rounded-2xl overflow-hidden"
+                  key={phase.phase_id}
+                  className="rounded-xl border border-slate-200 overflow-hidden"
                 >
-                  {/* Phase Header */}
-                  <div className="p-4 sm:p-5 bg-slate-50/70 border-b border-slate-200 flex items-start gap-3">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedPhases((prev) => ({ ...prev, [phase.id]: !isOpen }))
-                      }
-                      aria-label={isOpen ? 'Collapse phase' : 'Expand phase'}
-                      className="h-9 w-9 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-600 shrink-0 cursor-pointer mt-0.5"
-                    >
-                      {isOpen ? (
-                        <ChevronDown className="h-4 w-4" />
-                      ) : (
-                        <ChevronRight className="h-4 w-4" />
-                      )}
-                    </button>
-
-                    <div className="flex-1 min-w-0 space-y-2">
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                        <input
-                          type="text"
-                          value={phase.name}
-                          onChange={(e) => updatePhaseField(phase.id, 'name', e.target.value)}
-                          aria-label="Phase name"
-                          className="flex-1 bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-sm font-bold text-slate-900 focus:outline-none focus:border-blue-600"
-                        />
-                        <span className="text-xs font-mono tabular-nums text-slate-500 shrink-0">
-                          {phase.tasks.length} tasks · {phaseHours}h
-                        </span>
-                      </div>
+                  <div className="bg-slate-50 px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                      <span className="text-xs font-mono font-bold text-[#2563EB] shrink-0">
+                        P{idx + 1}
+                      </span>
                       <input
                         type="text"
-                        value={phase.description}
-                        onChange={(e) => updatePhaseField(phase.id, 'description', e.target.value)}
-                        aria-label="Phase description"
-                        placeholder="Phase description"
-                        className="w-full bg-transparent text-xs text-slate-600 focus:bg-white focus:border focus:border-slate-200 rounded-lg px-2 py-1 focus:outline-none"
+                        defaultValue={phase.phase_name}
+                        disabled={!isOwner}
+                        onBlur={(e) => void handlePhaseNameBlur(phase, e.target.value)}
+                        className="w-full bg-transparent text-sm font-bold text-[#0B132B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 rounded px-1.5 py-0.5"
                       />
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        {phaseTasks.length} {phaseTasks.length === 1 ? 'task' : 'tasks'}
+                      </span>
+                      {isOwner && (
+                        <button
+                          type="button"
+                          onClick={() => void handleAddDraftTask(phase.phase_id)}
+                          disabled={savingId === `add-task-${phase.phase_id}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <Plus className="h-3 w-3" />
+                          Task
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  {/* Phase Tasks */}
-                  {isOpen && (
+                  {phaseTasks.length === 0 ? (
+                    <p className="px-4 py-4 text-xs text-slate-500">
+                      No draft tasks in this phase.
+                    </p>
+                  ) : (
                     <div className="divide-y divide-slate-100">
-                      {phase.tasks.map((task) => (
-                        <div key={task.id} className="p-4 sm:p-5 space-y-3">
+                      {phaseTasks.map((task) => (
+                        <div key={task.task_id} className="p-4 space-y-2.5">
                           <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                            <span className="font-mono text-xs font-semibold text-blue-700 shrink-0">
-                              {task.taskCode}
+                            <span className="font-mono text-xs font-bold text-[#2563EB] shrink-0">
+                              {task.task_code}
                             </span>
                             <input
                               type="text"
-                              value={task.title}
-                              onChange={(e) =>
-                                updateTaskField(phase.id, task.id, 'title', e.target.value)
-                              }
-                              aria-label="Task title"
-                              className="flex-1 h-10 px-3 rounded-lg border border-slate-200 text-sm font-semibold text-slate-900 focus:outline-none focus:border-blue-600"
+                              defaultValue={task.title}
+                              disabled={!isOwner}
+                              onBlur={(e) => {
+                                const val = e.target.value.trim();
+                                if (val && val !== task.title) {
+                                  void handleTaskFieldSave(task, { title: val });
+                                }
+                              }}
+                              className="flex-1 rounded-lg border border-transparent hover:border-slate-200 focus:border-[#2563EB] bg-transparent px-2 py-1 text-sm font-semibold text-[#0B132B] focus:bg-white focus:outline-none"
                             />
                             <div className="flex items-center gap-2 shrink-0">
                               <select
                                 value={task.priority}
+                                disabled={!isOwner}
                                 onChange={(e) =>
-                                  updateTaskField(
-                                    phase.id,
-                                    task.id,
-                                    'priority',
-                                    e.target.value as TaskPriority,
-                                  )
+                                  void handleTaskFieldSave(task, {
+                                    priority: e.target.value as TaskPriority,
+                                  })
                                 }
-                                aria-label="Task priority"
-                                className="h-10 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 focus:outline-none focus:border-blue-600"
+                                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 focus:border-[#2563EB] focus:outline-none"
                               >
-                                <option value="high">High</option>
-                                <option value="medium">Medium</option>
                                 <option value="low">Low</option>
+                                <option value="medium">Medium</option>
+                                <option value="high">High</option>
                               </select>
-
-                              <div className="relative w-20">
-                                <Clock className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <div className="flex items-center gap-1">
                                 <input
                                   type="number"
-                                  min={1}
-                                  max={40}
-                                  value={task.effortHours}
-                                  onChange={(e) =>
-                                    updateTaskField(
-                                      phase.id,
-                                      task.id,
-                                      'effortHours',
-                                      Math.max(1, Number(e.target.value) || 1),
-                                    )
-                                  }
-                                  aria-label="Estimated hours"
-                                  className="w-full h-10 pl-7 pr-2 rounded-lg border border-slate-200 text-xs font-mono tabular-nums text-slate-800 focus:outline-none focus:border-blue-600"
+                                  min={0}
+                                  max={500}
+                                  defaultValue={task.estimated_effort ?? ''}
+                                  disabled={!isOwner}
+                                  placeholder="hrs"
+                                  onBlur={(e) => {
+                                    const num = e.target.value === '' ? null : Number(e.target.value);
+                                    if (num !== task.estimated_effort) {
+                                      void handleTaskFieldSave(task, { estimated_effort: num });
+                                    }
+                                  }}
+                                  className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-xs tabular-nums text-slate-700 focus:border-[#2563EB] focus:outline-none"
                                 />
+                                <span className="text-xs text-slate-400">h</span>
                               </div>
-
-                              <button
-                                type="button"
-                                onClick={() => removeTask(phase.id, task.id)}
-                                aria-label={`Remove ${task.taskCode}`}
-                                className="h-10 w-10 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
+                              {isOwner && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteDraftTask(task.task_id)}
+                                  disabled={savingId === task.task_id}
+                                  aria-label="Delete draft task"
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                             </div>
                           </div>
 
                           <textarea
                             rows={2}
-                            value={task.description}
-                            onChange={(e) =>
-                              updateTaskField(phase.id, task.id, 'description', e.target.value)
-                            }
-                            aria-label="Task description"
-                            className="w-full p-2.5 rounded-lg border border-slate-200 text-xs text-slate-700 focus:outline-none focus:border-blue-600"
+                            defaultValue={task.description ?? ''}
+                            disabled={!isOwner}
+                            placeholder="Task description..."
+                            onBlur={(e) => {
+                              const val = e.target.value.trim() || null;
+                              if (val !== (task.description ?? null)) {
+                                void handleTaskFieldSave(task, { description: val });
+                              }
+                            }}
+                            className="w-full rounded-lg border border-transparent hover:border-slate-200 focus:border-[#2563EB] bg-transparent px-2 py-1 text-xs text-slate-600 focus:bg-white focus:outline-none"
                           />
-
-                          {task.dependencies.length > 0 && (
-                            <p className="text-xs text-slate-500">
-                              Depends on: {task.dependencies.join(' · ')}
-                            </p>
-                          )}
                         </div>
                       ))}
-
-                      <div className="px-4 py-3 bg-slate-50/50">
-                        <button
-                          type="button"
-                          onClick={() => addTaskToPhase(phase.id)}
-                          className="h-9 px-3 rounded-lg text-xs font-semibold text-blue-700 hover:bg-blue-50 inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          <span>Add task to this phase</span>
-                        </button>
-                      </div>
                     </div>
                   )}
                 </div>
               );
             })}
+
+            {/* Unphased draft tasks if backend returned tasks with null phase_id */}
+            {draftTasks.some((t) => !t.phase_id) && (
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <div className="bg-slate-50 px-4 py-3 border-b border-slate-200">
+                  <span className="text-sm font-bold text-[#0B132B]">Unassigned Phase Tasks</span>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {draftTasks
+                    .filter((t) => !t.phase_id)
+                    .map((task) => (
+                      <div key={task.task_id} className="p-4 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <span className="font-mono text-xs font-bold text-[#2563EB]">
+                            {task.task_code}
+                          </span>
+                          <p className="text-sm font-semibold text-[#0B132B]">{task.title}</p>
+                        </div>
+                        {isOwner && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteDraftTask(task.task_id)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
           </div>
-        </section>
-      )}
+        )}
+      </section>
     </div>
   );
 }

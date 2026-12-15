@@ -1,8 +1,8 @@
-import { getInitials } from '../data/store';
+import { getAvatarColor, getInitials } from '../lib/formatters';
 
 interface AvatarProps {
   name: string;
-  color?: string;
+  seed?: string;
   size?: 'xs' | 'sm' | 'md' | 'lg';
 }
 
@@ -13,15 +13,16 @@ const SIZE_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
   lg: 'h-14 w-14 text-lg',
 };
 
-export function Avatar({ name, color = '#0B132B', size = 'sm' }: AvatarProps) {
+export function Avatar({ name, seed, size = 'sm' }: AvatarProps) {
+  const bg = getAvatarColor(seed ?? name);
   return (
-    <div
-      className={`${SIZE_CLASSES[size]} inline-flex shrink-0 items-center justify-center rounded-full font-display font-semibold tracking-tight text-white select-none`}
-      style={{ backgroundColor: color }}
-      aria-label={name}
+    <span
+      className={`${SIZE_CLASSES[size]} inline-flex shrink-0 items-center justify-center rounded-full font-semibold tracking-tight text-white select-none`}
+      style={{ backgroundColor: bg }}
       title={name}
+      aria-label={name}
     >
       {getInitials(name)}
-    </div>
+    </span>
   );
 }

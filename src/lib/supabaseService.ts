@@ -1,272 +1,94 @@
-import { supabase, STORAGE_BUCKET } from './supabase';
+import { getAccessToken, supabase } from './supabase';
 import type {
-  AppNotification,
+  ActivityType,
   GithubCommit,
+  MemberRole,
+  Profile,
   Project,
   ProjectMember,
   ProjectPhase,
+  ProjectProgressRow,
   ProjectTask,
   TaskActivity,
   TaskPriority,
   TaskStatus,
-  UserProfile,
-  UserRole,
 } from '../types';
 
-const AVATAR_PALETTE = ['#0B132B', '#1D4ED8', '#0F766E', '#4338CA', '#334155'];
-
-function pickColor(seed: string): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
   }
-  return AVATAR_PALETTE[hash % AVATAR_PALETTE.length];
 }
 
-function normalizeStatus(raw: unknown): TaskStatus {
-  const s = String(raw ?? '').toLowerCase().trim();
-  if (s === 'in_progress' || s === 'in progress') return 'in_progress';
-  if (s === 'submitted_for_review' || s === 'submitted for review') return 'submitted_for_review';
-  if (s === 'completed' || s === 'done') return 'completed';
-  return 'not_started';
-}
-
-function normalizePriority(raw: unknown): TaskPriority {
-  const p = String(raw ?? '').toLowerCase().trim();
-  if (p === 'high' || p === 'low') return p;
-  return 'medium';
-}
-
-function normalizeRole(raw: unknown): UserRole {
-  const r = String(raw ?? '').toLowerCase().trim();
-  return r === 'leader' || r === 'owner' || r === 'team_leader' || r === 'admin'
-    ? 'leader'
-    : 'member';
-}
-
-export function mapProfileRow(row: Record<string, unknown>): UserProfile {
-  const id = String(row.user_id ?? row.id ?? '');
-  const email = String(row.email ?? '');
-  const displayName = String(row.display_name ?? row.full_name ?? email.split('@')[0] ?? 'Member');
-  return {
-    id,
-    displayName,
-    email,
-    role: normalizeRole(row.role),
-    specialty: String(row.specialty ?? (normalizeRole(row.role) === 'leader' ? 'Team Leader' : 'Team Member')),
-    githubHandle: String(row.github_handle ?? email.split('@')[0] ?? 'developer'),
-    avatarColor: pickColor(id || email),
-    createdAt: String(row.created_at ?? new Date().toISOString()),
-  };
-}
-
-export function mapProjectRow(row: Record<string, unknown>): Project {
-  return {
-    id: String(row.project_id ?? row.id ?? ''),
-    ownerId: String(row.owner_id ?? ''),
-    title: String(row.title ?? 'Untitled Project'),
-    description: String(row.description ?? ''),
-    ideaSynopsis: String(row.idea_synopsis ?? row.idea_text ?? row.description ?? ''),
-    repositoryOwner: String(row.repository_owner ?? ''),
-    repositoryName: String(row.repository_name ?? ''),
-    createdAt: String(row.created_at ?? new Date().toISOString()),
-    updatedAt: String(row.updated_at ?? row.created_at ?? new Date().toISOString()),
-  };
-}
-
-export function mapMemberRow(row: Record<string, unknown>): ProjectMember {
-  return {
-    projectId: String(row.project_id ?? ''),
-    userId: String(row.user_id ?? ''),
-    role: normalizeRole(row.role),
-    joinedAt: String(row.joined_at ?? new Date().toISOString()),
-  };
-}
-
-export function mapPhaseRow(row: Record<string, unknown>): ProjectPhase {
-  return {
-    id: String(row.phase_id ?? row.id ?? ''),
-    projectId: String(row.project_id ?? ''),
-    phaseName: String(row.phase_name ?? row.name ?? 'Phase'),
-    description: String(row.description ?? ''),
-    phaseOrder: Number(row.phase_order ?? 1),
-    isDraft: Boolean(row.is_draft ?? false),
-  };
-}
-
-export function mapTaskRow(row: Record<string, unknown>): ProjectTask {
-  const deps = Array.isArray(row.dependencies)
-    ? row.dependencies.filter((d): d is string => typeof d === 'string')
-    : [];
-  return {
-    id: String(row.task_id ?? row.id ?? ''),
-    projectId: String(row.project_id ?? ''),
-    phaseId: String(row.phase_id ?? ''),
-    taskCode: String(row.task_code ?? 'TASK-00'),
-    title: String(row.title ?? 'Untitled Task'),
-    description: String(row.description ?? ''),
-    assignedTo: row.assigned_to ? String(row.assigned_to) : null,
-    priority: normalizePriority(row.priority),
-    status: normalizeStatus(row.status),
-    dueDate: row.due_date ? String(row.due_date).slice(0, 10) : null,
-    estimatedEffort: Number(row.estimated_effort ?? row.effort_hours ?? 4),
-    dependencies: deps,
-    taskOrder: Number(row.task_order ?? 1),
-    isDraft: Boolean(row.is_draft ?? false),
-    createdAt: String(row.created_at ?? new Date().toISOString()),
-    updatedAt: String(row.updated_at ?? row.created_at ?? new Date().toISOString()),
-  };
-}
-
-export function mapCommitRow(row: Record<string, unknown>): GithubCommit {
-  const sha = String(row.github_sha ?? '');
-  return {
-    id: String(row.commit_id ?? row.id ?? sha),
-    projectId: String(row.project_id ?? ''),
-    taskId: row.task_id ? String(row.task_id) : null,
-    taskCode: row.task_code ? String(row.task_code) : null,
-    githubSha: sha,
-    author: String(row.author ?? 'GitHub Contributor'),
-    message: String(row.message ?? ''),
-    commitUrl: String(row.commit_url ?? ''),
-    committedAt: String(row.committed_at ?? row.created_at ?? new Date().toISOString()),
-  };
-}
-
-export function mapActivityRow(
-  row: Record<string, unknown>,
-  profileMap: Map<string, UserProfile>,
-  taskMap: Map<string, ProjectTask>,
-): TaskActivity {
-  const actorId = row.actor_id ? String(row.actor_id) : null;
-  const taskId = row.task_id ? String(row.task_id) : null;
-  const task = taskId ? taskMap.get(taskId) : undefined;
-  const actor = actorId ? profileMap.get(actorId) : undefined;
-  const rawType = String(row.activity_type ?? 'status_changed');
-  const oldStatus = row.old_status ? normalizeStatus(row.old_status) : null;
-  const newStatus = row.new_status ? normalizeStatus(row.new_status) : null;
-  const summary =
-    typeof row.summary === 'string' && row.summary.trim()
-      ? row.summary
-      : newStatus
-        ? `Updated ${task?.taskCode ?? 'task'} status to ${newStatus.replace(/_/g, ' ')}.`
-        : `Logged ${rawType.replace(/_/g, ' ')} activity.`;
-
-  return {
-    id: String(row.activity_id ?? row.id ?? crypto.randomUUID()),
-    projectId: String(row.project_id ?? task?.projectId ?? ''),
-    taskId,
-    taskCode: task?.taskCode ?? (row.task_code ? String(row.task_code) : null),
-    actorId,
-    actorName: actor?.displayName ?? String(row.actor_name ?? 'Team Member'),
-    oldStatus,
-    newStatus,
-    activityType: (
-      [
-        'task_assigned',
-        'status_changed',
-        'github_commit',
-        'submitted_for_review',
-        'task_completed',
-        'project_updated',
-        'plan_confirmed',
-        'document_indexed',
-      ].includes(rawType)
-        ? rawType
-        : 'status_changed'
-    ) as TaskActivity['activityType'],
-    summary,
-    createdAt: String(row.created_at ?? new Date().toISOString()),
-  };
-}
-
-export function mapNotificationRow(row: Record<string, unknown>): AppNotification {
-  const rawType = String(row.notification_type ?? 'review_update');
-  return {
-    id: String(row.notification_id ?? row.id ?? crypto.randomUUID()),
-    projectId: String(row.project_id ?? ''),
-    recipientId: String(row.recipient_id ?? 'all'),
-    title: String(row.title ?? 'Notification'),
-    body: String(row.body ?? ''),
-    notificationType: (
-      [
-        'task_assigned',
-        'deadline_reminder',
-        'overdue_alert',
-        'github_commit',
-        'review_update',
-        'task_completed',
-      ].includes(rawType)
-        ? rawType
-        : 'review_update'
-    ) as AppNotification['notificationType'],
-    readAt: row.read_at ? String(row.read_at) : null,
-    createdAt: String(row.created_at ?? new Date().toISOString()),
-  };
-}
-
-export interface SupabaseWorkspacePayload {
-  profiles: UserProfile[];
+export interface WorkspaceData {
+  profiles: Profile[];
   projects: Project[];
   projectMembers: ProjectMember[];
   phases: ProjectPhase[];
   tasks: ProjectTask[];
   commits: GithubCommit[];
   activities: TaskActivity[];
-  notifications: AppNotification[];
+  progressByProject: Record<string, ProjectProgressRow>;
 }
 
-export async function ensureSupabaseProfile(user: {
+/**
+ * Ensures the signed-in user has a row in `profiles(user_id, display_name, email)`.
+ */
+export async function ensureProfile(user: {
   id: string;
   email?: string;
-  displayName?: string;
-  role?: UserRole;
-}): Promise<UserProfile> {
+  user_metadata?: Record<string, unknown>;
+}): Promise<Profile> {
   const email = user.email ?? '';
-  const displayName = user.displayName || email.split('@')[0] || 'Team Member';
+  const metaName =
+    typeof user.user_metadata?.display_name === 'string' && user.user_metadata.display_name.trim()
+      ? user.user_metadata.display_name.trim()
+      : email.split('@')[0] || 'Team Member';
 
-  // Try fetching existing profile first (supports user_id or id PK)
-  const existing = await supabase
+  const { data: existing } = await supabase
     .from('profiles')
-    .select('*')
+    .select('user_id, display_name, email')
     .eq('user_id', user.id)
     .maybeSingle();
 
-  if (existing.data) {
-    return mapProfileRow(existing.data as Record<string, unknown>);
+  if (existing) {
+    return existing as Profile;
   }
 
-  // Upsert profile row
-  const inserted = await supabase
+  const { data: created, error } = await supabase
     .from('profiles')
     .upsert(
       {
         user_id: user.id,
-        display_name: displayName,
+        display_name: metaName,
         email,
       },
       { onConflict: 'user_id' },
     )
-    .select('*')
+    .select('user_id, display_name, email')
     .maybeSingle();
 
-  if (inserted.data) {
-    return mapProfileRow(inserted.data as Record<string, unknown>);
+  if (error) {
+    console.warn('Profile upsert notice:', error.message);
   }
 
-  return {
-    id: user.id,
-    displayName,
-    email,
-    role: user.role ?? 'leader',
-    specialty: user.role === 'member' ? 'Team Member' : 'Team Leader',
-    githubHandle: email.split('@')[0] || 'developer',
-    avatarColor: pickColor(user.id),
-    createdAt: new Date().toISOString(),
-  };
+  return (
+    (created as Profile | null) ?? {
+      user_id: user.id,
+      display_name: metaName,
+      email,
+    }
+  );
 }
 
-export async function fetchSupabaseWorkspace(): Promise<SupabaseWorkspacePayload> {
+/**
+ * Loads all active (non-draft) data from Supabase plus the `project_progress` view.
+ * Draft rows (`is_draft = true`) are excluded here and loaded exclusively on the plan review screen.
+ */
+export async function fetchWorkspaceData(): Promise<WorkspaceData> {
   const [
     profilesRes,
     projectsRes,
@@ -275,177 +97,384 @@ export async function fetchSupabaseWorkspace(): Promise<SupabaseWorkspacePayload
     tasksRes,
     commitsRes,
     activityRes,
-    notifRes,
+    progressRes,
   ] = await Promise.all([
-    supabase.from('profiles').select('*').limit(100),
-    supabase.from('projects').select('*').order('created_at', { ascending: false }).limit(50),
-    supabase.from('project_members').select('*').limit(250),
-    supabase.from('project_phases').select('*').order('phase_order', { ascending: true }).limit(250),
-    supabase.from('tasks').select('*').order('task_order', { ascending: true }).limit(500),
-    supabase.from('github_commits').select('*').order('committed_at', { ascending: false }).limit(200),
-    supabase.from('task_activity').select('*').order('created_at', { ascending: false }).limit(200),
-    supabase.from('notifications').select('*').order('created_at', { ascending: false }).limit(100),
+    supabase.from('profiles').select('user_id, display_name, email').limit(200),
+    supabase
+      .from('projects')
+      .select(
+        'project_id, owner_id, title, description, idea_text, repository_owner, repository_name, created_at',
+      )
+      .order('created_at', { ascending: false })
+      .limit(100),
+    supabase
+      .from('project_members')
+      .select('project_id, user_id, role')
+      .limit(500),
+    supabase
+      .from('project_phases')
+      .select('phase_id, project_id, phase_name, phase_order, is_draft')
+      .eq('is_draft', false)
+      .order('phase_order', { ascending: true })
+      .limit(500),
+    supabase
+      .from('tasks')
+      .select(
+        'task_id, project_id, phase_id, task_code, title, description, assigned_to, priority, status, due_date, estimated_effort, task_order, is_draft',
+      )
+      .eq('is_draft', false)
+      .order('task_order', { ascending: true })
+      .limit(1000),
+    supabase
+      .from('github_commits')
+      .select(
+        'commit_id, project_id, task_id, github_sha, author, message, commit_url, committed_at',
+      )
+      .order('committed_at', { ascending: false })
+      .limit(300),
+    supabase
+      .from('task_activity')
+      .select(
+        'activity_id, project_id, task_id, actor_id, old_status, new_status, activity_type, message, created_at',
+      )
+      .order('created_at', { ascending: false })
+      .limit(300),
+    supabase
+      .from('project_progress')
+      .select('project_id, total, completed, percent')
+      .limit(100),
   ]);
 
-  const profiles = (profilesRes.data ?? []).map((r) => mapProfileRow(r as Record<string, unknown>));
-  const projects = (projectsRes.data ?? []).map((r) => mapProjectRow(r as Record<string, unknown>));
-  const projectMembers = (membersRes.data ?? []).map((r) => mapMemberRow(r as Record<string, unknown>));
-  const phases = (phasesRes.data ?? []).map((r) => mapPhaseRow(r as Record<string, unknown>));
-  const tasks = (tasksRes.data ?? []).map((r) => mapTaskRow(r as Record<string, unknown>));
-  const commits = (commitsRes.data ?? []).map((r) => mapCommitRow(r as Record<string, unknown>));
+  const firstError =
+    projectsRes.error ||
+    tasksRes.error ||
+    phasesRes.error ||
+    membersRes.error ||
+    activityRes.error ||
+    progressRes.error;
+  if (firstError) {
+    throw new Error(firstError.message);
+  }
 
-  const profileMap = new Map(profiles.map((p) => [p.id, p]));
-  const taskMap = new Map(tasks.map((t) => [t.id, t]));
-  const activities = (activityRes.data ?? []).map((r) =>
-    mapActivityRow(r as Record<string, unknown>, profileMap, taskMap),
-  );
-  const notifications = (notifRes.data ?? []).map((r) =>
-    mapNotificationRow(r as Record<string, unknown>),
-  );
-
-  // Reflect project owner/member roles onto profile list for UI role guards
-  const leaderIds = new Set<string>();
-  projects.forEach((p) => leaderIds.add(p.ownerId));
-  projectMembers.forEach((pm) => {
-    if (pm.role === 'leader') leaderIds.add(pm.userId);
-  });
-  const enrichedProfiles = profiles.map((p) =>
-    leaderIds.has(p.id) ? { ...p, role: 'leader' as UserRole } : p,
-  );
+  const progressByProject: Record<string, ProjectProgressRow> = {};
+  for (const row of (progressRes.data ?? []) as Array<Record<string, unknown>>) {
+    const pid = String(row.project_id ?? '');
+    if (!pid) continue;
+    progressByProject[pid] = {
+      project_id: pid,
+      total: Number(row.total ?? 0),
+      completed: Number(row.completed ?? 0),
+      percent: Math.round(Number(row.percent ?? 0)),
+    };
+  }
 
   return {
-    profiles: enrichedProfiles,
-    projects,
-    projectMembers,
-    phases,
-    tasks,
-    commits,
-    activities,
-    notifications,
+    profiles: (profilesRes.data ?? []) as Profile[],
+    projects: (projectsRes.data ?? []) as Project[],
+    projectMembers: (membersRes.data ?? []) as ProjectMember[],
+    phases: (phasesRes.data ?? []) as ProjectPhase[],
+    tasks: (tasksRes.data ?? []) as ProjectTask[],
+    commits: (commitsRes.data ?? []) as GithubCommit[],
+    activities: (activityRes.data ?? []) as TaskActivity[],
+    progressByProject,
   };
 }
 
-export async function createSupabaseProject(input: {
-  ownerId: string;
+/**
+ * Loads draft phases and draft tasks (`is_draft = true`) strictly for the Plan Review screen.
+ */
+export async function fetchDraftPlan(projectId: string): Promise<{
+  phases: ProjectPhase[];
+  tasks: ProjectTask[];
+}> {
+  const [phasesRes, tasksRes] = await Promise.all([
+    supabase
+      .from('project_phases')
+      .select('phase_id, project_id, phase_name, phase_order, is_draft')
+      .eq('project_id', projectId)
+      .eq('is_draft', true)
+      .order('phase_order', { ascending: true }),
+    supabase
+      .from('tasks')
+      .select(
+        'task_id, project_id, phase_id, task_code, title, description, assigned_to, priority, status, due_date, estimated_effort, task_order, is_draft',
+      )
+      .eq('project_id', projectId)
+      .eq('is_draft', true)
+      .order('task_order', { ascending: true }),
+  ]);
+
+  if (phasesRes.error) throw new Error(phasesRes.error.message);
+  if (tasksRes.error) throw new Error(tasksRes.error.message);
+
+  return {
+    phases: (phasesRes.data ?? []) as ProjectPhase[],
+    tasks: (tasksRes.data ?? []) as ProjectTask[],
+  };
+}
+
+// --- Project CRUD ---
+export async function createProject(input: {
+  owner_id: string;
   title: string;
   description: string;
-  repositoryOwner: string;
-  repositoryName: string;
+  idea_text: string;
+  repository_owner: string;
+  repository_name: string;
 }): Promise<Project> {
   const { data, error } = await supabase
     .from('projects')
     .insert({
-      owner_id: input.ownerId,
+      owner_id: input.owner_id,
       title: input.title,
-      description: input.description,
-      repository_owner: input.repositoryOwner || null,
-      repository_name: input.repositoryName || null,
+      description: input.description || null,
+      idea_text: input.idea_text || null,
+      repository_owner: input.repository_owner || null,
+      repository_name: input.repository_name || null,
     })
-    .select('*')
+    .select(
+      'project_id, owner_id, title, description, idea_text, repository_owner, repository_name, created_at',
+    )
     .single();
 
   if (error || !data) {
-    throw new Error(error?.message ?? 'Could not create project in Supabase.');
+    throw new Error(error?.message ?? 'Failed to create project.');
   }
 
-  const project = mapProjectRow(data as Record<string, unknown>);
+  const project = data as Project;
 
-  await supabase.from('project_members').upsert(
+  // Ensure owner is registered in project_members with role = 'owner'
+  const { error: memberError } = await supabase.from('project_members').upsert(
     {
-      project_id: project.id,
-      user_id: input.ownerId,
-      role: 'leader',
+      project_id: project.project_id,
+      user_id: input.owner_id,
+      role: 'owner' satisfies MemberRole,
     },
     { onConflict: 'project_id,user_id' },
   );
+  if (memberError) {
+    console.warn('Owner membership upsert notice:', memberError.message);
+  }
 
   return project;
 }
 
-export async function updateSupabaseProject(
+export async function updateProject(
   projectId: string,
-  updates: {
-    title?: string;
-    description?: string;
-    repositoryOwner?: string;
-    repositoryName?: string;
-  },
+  updates: Partial<
+    Pick<Project, 'title' | 'description' | 'idea_text' | 'repository_owner' | 'repository_name'>
+  >,
 ): Promise<void> {
-  const payload: Record<string, unknown> = {};
-  if (updates.title !== undefined) payload.title = updates.title;
-  if (updates.description !== undefined) payload.description = updates.description;
-  if (updates.repositoryOwner !== undefined) payload.repository_owner = updates.repositoryOwner || null;
-  if (updates.repositoryName !== undefined) payload.repository_name = updates.repositoryName || null;
-
   const { error } = await supabase
     .from('projects')
-    .update(payload)
+    .update(updates)
     .eq('project_id', projectId);
-
-  if (error) {
-    // Fallback if primary key column is named `id`
-    await supabase.from('projects').update(payload).eq('id', projectId);
-  }
+  if (error) throw new Error(error.message);
 }
 
-export async function updateSupabaseTask(
-  taskId: string,
-  updates: Partial<{
-    title: string;
-    description: string;
-    assignedTo: string | null;
-    priority: TaskPriority;
-    dueDate: string | null;
-    estimatedEffort: number;
-    status: TaskStatus;
-    phaseId: string;
-  }>,
-): Promise<void> {
-  const payload: Record<string, unknown> = {};
-  if (updates.title !== undefined) payload.title = updates.title;
-  if (updates.description !== undefined) payload.description = updates.description;
-  if (updates.assignedTo !== undefined) payload.assigned_to = updates.assignedTo;
-  if (updates.priority !== undefined) payload.priority = updates.priority;
-  if (updates.dueDate !== undefined) payload.due_date = updates.dueDate;
-  if (updates.estimatedEffort !== undefined) payload.estimated_effort = updates.estimatedEffort;
-  if (updates.status !== undefined) payload.status = updates.status;
-  if (updates.phaseId !== undefined) payload.phase_id = updates.phaseId;
-
-  const { error } = await supabase.from('tasks').update(payload).eq('task_id', taskId);
-  if (error) {
-    const fallback = await supabase.from('tasks').update(payload).eq('id', taskId);
-    if (fallback.error) {
-      throw new Error(fallback.error.message);
-    }
-  }
-}
-
-export async function uploadToSupabaseStorage(
+// --- Project Members CRUD ---
+export async function addProjectMember(
   projectId: string,
-  file: File,
-): Promise<{ storagePath: string }> {
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]+/g, '_');
-  const storagePath = `${projectId}/${Date.now()}_${safeName}`;
-  const { error } = await supabase.storage.from(STORAGE_BUCKET).upload(storagePath, file, {
-    upsert: true,
-    contentType: file.type || 'application/octet-stream',
-  });
-  if (error) {
-    throw new Error(`Supabase Storage upload failed: ${error.message}`);
-  }
-  return { storagePath };
+  userId: string,
+  role: MemberRole = 'member',
+): Promise<void> {
+  const { error } = await supabase.from('project_members').upsert(
+    {
+      project_id: projectId,
+      user_id: userId,
+      role,
+    },
+    { onConflict: 'project_id,user_id' },
+  );
+  if (error) throw new Error(error.message);
 }
 
-export function subscribeSupabaseRealtime(onChange: () => void): () => void {
+export async function removeProjectMember(projectId: string, userId: string): Promise<void> {
+  const { error } = await supabase
+    .from('project_members')
+    .delete()
+    .eq('project_id', projectId)
+    .eq('user_id', userId);
+  if (error) throw new Error(error.message);
+}
+
+// --- Phase CRUD (Draft Review & Active) ---
+export async function updatePhaseName(phaseId: string, phaseName: string): Promise<void> {
+  const { error } = await supabase
+    .from('project_phases')
+    .update({ phase_name: phaseName })
+    .eq('phase_id', phaseId);
+  if (error) throw new Error(error.message);
+}
+
+export async function createDraftPhase(
+  projectId: string,
+  phaseName: string,
+  phaseOrder: number,
+): Promise<ProjectPhase> {
+  const { data, error } = await supabase
+    .from('project_phases')
+    .insert({
+      project_id: projectId,
+      phase_name: phaseName,
+      phase_order: phaseOrder,
+      is_draft: true,
+    })
+    .select('phase_id, project_id, phase_name, phase_order, is_draft')
+    .single();
+
+  if (error || !data) throw new Error(error?.message ?? 'Failed to add draft phase.');
+  return data as ProjectPhase;
+}
+
+export async function discardDraftPlan(projectId: string): Promise<void> {
+  const { error: taskErr } = await supabase
+    .from('tasks')
+    .delete()
+    .eq('project_id', projectId)
+    .eq('is_draft', true);
+  if (taskErr) throw new Error(taskErr.message);
+
+  const { error: phaseErr } = await supabase
+    .from('project_phases')
+    .delete()
+    .eq('project_id', projectId)
+    .eq('is_draft', true);
+  if (phaseErr) throw new Error(phaseErr.message);
+}
+
+// --- Task CRUD ---
+export async function createTask(input: {
+  project_id: string;
+  phase_id: string | null;
+  task_code: string;
+  title: string;
+  description: string | null;
+  assigned_to: string | null;
+  priority: TaskPriority;
+  due_date: string | null;
+  estimated_effort: number | null;
+  task_order: number;
+  is_draft: boolean;
+}): Promise<ProjectTask> {
+  const { data, error } = await supabase
+    .from('tasks')
+    .insert({
+      ...input,
+      status: 'not_started' satisfies TaskStatus,
+    })
+    .select(
+      'task_id, project_id, phase_id, task_code, title, description, assigned_to, priority, status, due_date, estimated_effort, task_order, is_draft',
+    )
+    .single();
+
+  if (error || !data) throw new Error(error?.message ?? 'Failed to create task.');
+  return data as ProjectTask;
+}
+
+export async function updateTask(
+  taskId: string,
+  updates: Partial<
+    Pick<
+      ProjectTask,
+      | 'phase_id'
+      | 'title'
+      | 'description'
+      | 'assigned_to'
+      | 'priority'
+      | 'status'
+      | 'due_date'
+      | 'estimated_effort'
+    >
+  >,
+): Promise<void> {
+  const { error } = await supabase
+    .from('tasks')
+    .update(updates)
+    .eq('task_id', taskId);
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteTask(taskId: string): Promise<void> {
+  const { error } = await supabase.from('tasks').delete().eq('task_id', taskId);
+  if (error) throw new Error(error.message);
+}
+
+export async function logTaskActivity(input: {
+  project_id: string;
+  task_id: string | null;
+  actor_id: string;
+  old_status: TaskStatus | null;
+  new_status: TaskStatus | null;
+  activity_type: ActivityType;
+  message: string;
+}): Promise<void> {
+  const { error } = await supabase.from('task_activity').insert(input);
+  if (error) {
+    console.warn('Activity insert notice:', error.message);
+  }
+}
+
+// --- Supabase Realtime on `tasks` and `task_activity` ---
+export function subscribeWorkspaceRealtime(onChange: () => void): () => void {
   const channel = supabase
-    .channel('teamflow-realtime')
+    .channel('teamflow-live-sync')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'task_activity' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'github_commits' }, onChange)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, onChange)
     .subscribe();
 
   return () => {
-    supabase.removeChannel(channel);
+    void supabase.removeChannel(channel);
   };
+}
+
+// --- n8n Server Proxy Client (always forwards Supabase Bearer JWT) ---
+export async function callN8nEndpoint<T = Record<string, unknown>>(
+  action: 'generate-plan' | 'confirm-plan' | 'ingest' | 'ask',
+  body: Record<string, unknown>,
+  onUnauthorized?: () => void,
+): Promise<T> {
+  const token = await getAccessToken();
+  if (!token) {
+    onUnauthorized?.();
+    throw new ApiError(401, 'Session expired. Please sign in again.');
+  }
+
+  const response = await fetch(`/api/n8n/${action}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+
+  let data: Record<string, unknown> = {};
+  try {
+    data = (await response.json()) as Record<string, unknown>;
+  } catch {
+    data = {};
+  }
+
+  if (response.status === 401) {
+    await supabase.auth.signOut();
+    onUnauthorized?.();
+    const msg = typeof data.error === 'string' && data.error ? data.error : 'Session expired. Please sign in again.';
+    throw new ApiError(401, msg);
+  }
+
+  if (response.status === 403) {
+    const detail = typeof data.error === 'string' && data.error ? ` (${data.error})` : '';
+    throw new ApiError(403, `Not allowed${detail}`);
+  }
+
+  if (!response.ok || data.ok === false) {
+    const msg =
+      (typeof data.error === 'string' && data.error) ||
+      `Request to /${action} failed (HTTP ${response.status}).`;
+    throw new ApiError(response.status, msg);
+  }
+
+  return data as T;
 }

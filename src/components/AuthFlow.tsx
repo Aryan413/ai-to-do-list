@@ -1,314 +1,330 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
   CheckCircle2,
+  Eye,
+  EyeOff,
+  FolderKanban,
   GitBranch,
   Layers,
-  Lock,
-  Mail,
-  ShieldCheck,
+  Loader2,
   Sparkles,
-  User,
 } from 'lucide-react';
-import type { UserProfile, UserRole } from '../types';
-import { Avatar } from './Avatar';
-
-type AuthScreen = 'splash' | 'login' | 'register' | 'forgot';
+import { supabase } from '../lib/supabase';
 
 interface AuthFlowProps {
-  profiles: UserProfile[];
-  onLogin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  onQuickSignIn: (userId: string) => void;
-  onRegister: (input: {
-    displayName: string;
-    email: string;
-    password: string;
-    role: UserRole;
-    specialty: string;
-    githubHandle: string;
-  }) => Promise<{ ok: boolean; error?: string; info?: string }>;
-  onResetPassword: (email: string, newPassword: string) => Promise<{ ok: boolean; error?: string; info?: string }>;
+  authNotice?: string | null;
+  onDismissNotice?: () => void;
 }
 
-export function AuthFlow({
-  profiles,
-  onLogin,
-  onQuickSignIn,
-  onRegister,
-  onResetPassword,
-}: AuthFlowProps) {
-  const [screen, setScreen] = useState<AuthScreen>('splash');
+type AuthScreen = 'login' | 'register' | 'forgot';
+
+export function AuthFlow({ authNotice, onDismissNotice }: AuthFlowProps) {
+  const [screen, setScreen] = useState<AuthScreen>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [role, setRole] = useState<UserRole>('leader');
-  const [specialty, setSpecialty] = useState('Full-Stack Developer');
-  const [githubHandle, setGithubHandle] = useState('');
-  const [newPassword, setNewPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (screen !== 'splash') return;
-    const timer = window.setTimeout(() => setScreen('login'), 1000);
-    return () => window.clearTimeout(timer);
-  }, [screen]);
-
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const switchScreen = (next: AuthScreen) => {
+    setScreen(next);
     setError(null);
-    setSuccessMsg(null);
-    setSubmitting(true);
-    try {
-      const result = await onLogin(email, password);
-      if (!result.ok) {
-        setError(result.error ?? 'Invalid email or password.');
-      }
-    } finally {
-      setSubmitting(false);
-    }
+    setInfo(null);
+    onDismissNotice?.();
   };
 
-  const handleRegisterSubmit = async (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setSuccessMsg(null);
-    if (displayName.trim().length < 2) {
-      setError('Please enter your full name.');
+    setInfo(null);
+    onDismissNotice?.();
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      setError('Enter both your email address and password.');
       return;
     }
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
-      return;
-    }
+
     setSubmitting(true);
     try {
-      const result = await onRegister({
-        displayName: displayName.trim(),
-        email: email.trim(),
+      const { error: signInError } = await supabase.auth.signInWithPassword({
+        email: trimmedEmail,
         password,
-        role,
-        specialty: specialty.trim() || 'Team Engineer',
-        githubHandle: githubHandle.trim() || email.split('@')[0],
       });
-      if (!result.ok) {
-        setError(result.error ?? 'Could not create account.');
-      } else if (result.info) {
-        setSuccessMsg(result.info);
+      if (signInError) {
+        setError(signInError.message);
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in right now.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleForgotSubmit = async (e: React.FormEvent) => {
+  const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setSuccessMsg(null);
+    setInfo(null);
+    onDismissNotice?.();
+
+    const trimmedEmail = email.trim();
+    const trimmedName = displayName.trim();
+    if (!trimmedName || !trimmedEmail || password.length < 6) {
+      setError('Provide your name, a valid email, and a password of at least 6 characters.');
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const result = await onResetPassword(email.trim(), newPassword);
-      if (!result.ok) {
-        setError(result.error ?? 'Could not send password reset instructions.');
+      const { data, error: signUpError } = await supabase.auth.signUp({
+        email: trimmedEmail,
+        password,
+        options: {
+          data: {
+            display_name: trimmedName,
+          },
+        },
+      });
+      if (signUpError) {
+        setError(signUpError.message);
         return;
       }
-      setSuccessMsg(result.info ?? 'Password reset link sent. Check your email inbox.');
-      setNewPassword('');
+
+      if (data.user && !data.session) {
+        setInfo(
+          'Account created. Check your email inbox to confirm your address before signing in.',
+        );
+        setScreen('login');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create account right now.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  if (screen === 'splash') {
-    return (
-      <div className="min-h-screen bg-[#0B132B] text-white flex flex-col items-center justify-center px-6">
-        <div className="flex flex-col items-center text-center max-w-md">
-          <div className="h-16 w-16 rounded-2xl bg-blue-600 flex items-center justify-center shadow-lg shadow-blue-600/30 mb-6">
-            <Layers className="h-8 w-8 text-white" />
-          </div>
-          <h1 className="text-3xl font-bold tracking-tight text-white">TeamFlow AI</h1>
-          <p className="mt-2 text-sm text-slate-300">
-            AI-Powered Team Project Manager
-          </p>
-          <div className="mt-8 w-44 h-1 rounded-full bg-slate-800 overflow-hidden">
-            <div className="h-full w-2/3 bg-blue-500 rounded-full animate-pulse" />
-          </div>
-          <button
-            type="button"
-            onClick={() => setScreen('login')}
-            className="mt-6 text-xs font-medium text-slate-400 hover:text-white transition-colors"
-          >
-            Continue to sign in
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const handleForgot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setInfo(null);
+    onDismissNotice?.();
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setError('Enter the email address associated with your account.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
+        redirectTo: window.location.origin,
+      });
+      if (resetError) {
+        setError(resetError.message);
+      } else {
+        setInfo('Password reset link sent. Check your inbox to choose a new password.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send reset email.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-slate-50 grid lg:grid-cols-12">
-      {/* Left Brand Column (Desktop) */}
-      <div className="hidden lg:flex lg:col-span-5 xl:col-span-5 bg-[#0B132B] text-white flex-col justify-between p-12">
+    <div className="min-h-screen bg-[#F8FAFC] flex flex-col lg:flex-row">
+      {/* Left Brand Column */}
+      <div className="bg-[#0B132B] text-white px-6 py-10 lg:w-[44%] lg:min-h-screen lg:px-12 lg:py-14 flex flex-col justify-between">
         <div>
           <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-xl bg-blue-600 flex items-center justify-center">
+            <div className="h-10 w-10 rounded-xl bg-[#2563EB] flex items-center justify-center">
               <Layers className="h-5 w-5 text-white" />
             </div>
-            <span className="font-display text-xl font-bold tracking-tight">TeamFlow AI</span>
+            <div>
+              <span className="text-lg font-bold tracking-tight block leading-none">
+                TeamFlow AI
+              </span>
+              <span className="text-xs text-slate-400">Team Project Manager</span>
+            </div>
           </div>
 
-          <div className="mt-16 max-w-md">
-            <h1 className="text-4xl font-bold tracking-tight leading-tight text-white">
-              Turn project ideas into tracked team delivery.
+          <div className="mt-10 lg:mt-16 max-w-md">
+            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight leading-[1.15]">
+              Plan, assign, and ship student software projects together.
             </h1>
-            <p className="mt-4 text-base text-slate-300 leading-relaxed">
-              Generate structured roadmaps from a brief or proposal document, assign every task with clear ownership, and track GitHub commits without losing review discipline.
+            <p className="mt-4 text-sm sm:text-base text-slate-300 leading-relaxed">
+              Generate structured phase-by-phase roadmaps from your project synopsis, review drafts
+              before publishing, and track live GitHub commits in one shared workspace.
             </p>
           </div>
 
-          <div className="mt-12 space-y-5 max-w-md">
+          <div className="mt-10 hidden sm:grid grid-cols-1 gap-5 max-w-md border-t border-white/10 pt-8">
             <div className="flex items-start gap-3.5">
-              <Sparkles className="h-5 w-5 text-blue-400 shrink-0 mt-0.5" />
+              <Sparkles className="h-5 w-5 text-[#60A5FA] shrink-0 mt-0.5" />
               <div>
-                <p className="text-sm font-semibold text-white">Structured AI Roadmaps</p>
-                <p className="text-sm text-slate-400 mt-0.5">
-                  Review editable phases, effort hours, and priorities before activating tasks.
+                <p className="text-sm font-semibold text-white">AI Roadmap Generation</p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Draft phases and numbered tasks (`TASK-01`, `TASK-02`) via n8n and review before
+                  confirming.
                 </p>
               </div>
             </div>
             <div className="flex items-start gap-3.5">
-              <GitBranch className="h-5 w-5 text-blue-400 shrink-0 mt-0.5" />
+              <GitBranch className="h-5 w-5 text-[#60A5FA] shrink-0 mt-0.5" />
               <div>
-                <p className="text-sm font-semibold text-white">Verified GitHub Commit Tracking</p>
-                <p className="text-sm text-slate-400 mt-0.5">
-                  Commits tagged with TASK-XX move work to Submitted for Review—never auto-completed.
+                <p className="text-sm font-semibold text-white">Live GitHub Commit Tracking</p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Push commits referencing task codes to move tasks into review and stream live
+                  activity updates.
                 </p>
               </div>
             </div>
             <div className="flex items-start gap-3.5">
-              <ShieldCheck className="h-5 w-5 text-blue-400 shrink-0 mt-0.5" />
+              <FolderKanban className="h-5 w-5 text-[#60A5FA] shrink-0 mt-0.5" />
               <div>
-                <p className="text-sm font-semibold text-white">Role-Based Team Governance</p>
-                <p className="text-sm text-slate-400 mt-0.5">
-                  Team Leaders confirm plans and approve completion; Members execute and ship code.
+                <p className="text-sm font-semibold text-white">Role-Based Workspace</p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Project owners manage plans, assignments, and completion while members focus on
+                  assigned deliverables.
                 </p>
               </div>
             </div>
           </div>
         </div>
 
-        <p className="text-xs text-slate-400">
-          TeamFlow AI · Built for five-member engineering squads
+        <p className="mt-10 text-xs text-slate-500 hidden lg:block">
+          Authenticated via Supabase Auth · Real-time sync enabled
         </p>
       </div>
 
       {/* Right Auth Form Column */}
-      <div className="lg:col-span-7 xl:col-span-7 flex flex-col justify-center px-5 py-10 sm:px-10 lg:px-16">
-        <div className="w-full max-w-md mx-auto">
-          {/* Mobile Brand Header */}
-          <div className="flex lg:hidden items-center gap-2.5 mb-8">
-            <div className="h-9 w-9 rounded-xl bg-[#0B132B] flex items-center justify-center">
-              <Layers className="h-5 w-5 text-blue-400" />
+      <div className="flex-1 flex items-center justify-center px-5 py-10 sm:px-8 lg:px-12">
+        <div className="w-full max-w-md">
+          {authNotice && (
+            <div className="mb-5 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900 flex items-start gap-2.5">
+              <AlertCircle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>{authNotice}</span>
             </div>
-            <span className="font-display text-lg font-bold tracking-tight text-slate-900">
-              TeamFlow AI
-            </span>
-          </div>
+          )}
 
-          {/* Auth Card */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm">
+          {error && (
+            <div className="mb-5 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-800 flex items-start gap-2.5">
+              <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {info && (
+            <div className="mb-5 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-900 flex items-start gap-2.5">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span>{info}</span>
+            </div>
+          )}
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-sm">
             {screen === 'login' && (
               <>
-                <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Sign in</h2>
-                <p className="mt-1 text-sm text-slate-600">
-                  Access your projects, assigned tasks, and live team feed.
+                <h2 className="text-xl font-bold text-[#0B132B] tracking-tight">
+                  Sign in to TeamFlow AI
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Use your registered team email and password.
                 </p>
 
-                {error && (
-                  <div className="mt-4 rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-sm text-red-700">
-                    {error}
-                  </div>
-                )}
-                {successMsg && (
-                  <div className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-sm text-emerald-700 flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>{successMsg}</span>
-                  </div>
-                )}
-
-                <form onSubmit={handleLoginSubmit} className="mt-6 space-y-4">
+                <form onSubmit={handleLogin} className="mt-6 space-y-4">
                   <div>
-                    <label htmlFor="login-email" className="block text-sm font-medium text-slate-700 mb-1.5">
+                    <label
+                      htmlFor="login-email"
+                      className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+                    >
                       Email address
                     </label>
-                    <div className="relative">
-                      <Mail className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        id="login-email"
-                        type="email"
-                        required
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="you@teamflow.edu"
-                        className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                      />
-                    </div>
+                    <input
+                      id="login-email"
+                      type="email"
+                      autoComplete="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@university.edu"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/15"
+                    />
                   </div>
 
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
-                      <label htmlFor="login-password" className="block text-sm font-medium text-slate-700">
+                      <label
+                        htmlFor="login-password"
+                        className="block text-xs font-semibold uppercase tracking-wider text-slate-500"
+                      >
                         Password
                       </label>
                       <button
                         type="button"
-                        onClick={() => {
-                          setError(null);
-                          setScreen('forgot');
-                        }}
-                        className="text-xs font-medium text-blue-600 hover:text-blue-700"
+                        onClick={() => switchScreen('forgot')}
+                        className="text-xs font-medium text-[#2563EB] hover:text-blue-700 cursor-pointer"
                       >
                         Forgot password?
                       </button>
                     </div>
                     <div className="relative">
-                      <Lock className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
                         id="login-password"
-                        type="password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
                         required
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="Enter your password"
-                        className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/15"
                       />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
                     </div>
                   </div>
 
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="w-full h-11 rounded-xl bg-[#0B132B] hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    className="w-full mt-2 inline-flex items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60 transition-colors cursor-pointer"
                   >
-                    <span>{submitting ? 'Signing in...' : 'Sign in with Supabase'}</span>
-                    <ArrowRight className="h-4 w-4" />
+                    {submitting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Signing in...
+                      </>
+                    ) : (
+                      <>
+                        Sign In
+                        <ArrowRight className="h-4 w-4" />
+                      </>
+                    )}
                   </button>
                 </form>
 
-                <p className="mt-5 text-center text-sm text-slate-600">
+                <p className="mt-6 text-center text-sm text-slate-500">
                   New to the team?{' '}
                   <button
                     type="button"
-                    onClick={() => {
-                      setError(null);
-                      setEmail('');
-                      setPassword('');
-                      setScreen('register');
-                    }}
-                    className="font-semibold text-blue-600 hover:text-blue-700"
+                    onClick={() => switchScreen('register')}
+                    className="font-semibold text-[#2563EB] hover:text-blue-700 cursor-pointer"
                   >
-                    Create account
+                    Create an account
                   </button>
                 </p>
               </>
@@ -316,131 +332,110 @@ export function AuthFlow({
 
             {screen === 'register' && (
               <>
-                <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Create account</h2>
-                <p className="mt-1 text-sm text-slate-600">
-                  Join TeamFlow AI as a Team Leader or Team Member.
+                <h2 className="text-xl font-bold text-[#0B132B] tracking-tight">
+                  Create your account
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Register with your email to join or create team projects.
                 </p>
 
-                {error && (
-                  <div className="mt-4 rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-sm text-red-700">
-                    {error}
-                  </div>
-                )}
-
-                <form onSubmit={handleRegisterSubmit} className="mt-5 space-y-4">
+                <form onSubmit={handleRegister} className="mt-6 space-y-4">
                   <div>
-                    <label htmlFor="reg-name" className="block text-sm font-medium text-slate-700 mb-1.5">
-                      Full name
+                    <label
+                      htmlFor="reg-name"
+                      className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+                    >
+                      Display Name
                     </label>
-                    <div className="relative">
-                      <User className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        id="reg-name"
-                        type="text"
-                        required
-                        value={displayName}
-                        onChange={(e) => setDisplayName(e.target.value)}
-                        placeholder="e.g. Elena Vance"
-                        className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                      />
-                    </div>
+                    <input
+                      id="reg-name"
+                      type="text"
+                      required
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="Alex Chen"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/15"
+                    />
                   </div>
 
                   <div>
-                    <label htmlFor="reg-email" className="block text-sm font-medium text-slate-700 mb-1.5">
+                    <label
+                      htmlFor="reg-email"
+                      className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+                    >
                       Email address
                     </label>
                     <input
                       id="reg-email"
                       type="email"
+                      autoComplete="email"
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="elena@teamflow.edu"
-                      className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label htmlFor="reg-role" className="block text-sm font-medium text-slate-700 mb-1.5">
-                        Role
-                      </label>
-                      <select
-                        id="reg-role"
-                        value={role}
-                        onChange={(e) => setRole(e.target.value as UserRole)}
-                        className="w-full h-11 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                      >
-                        <option value="leader">Team Leader</option>
-                        <option value="member">Team Member</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="reg-gh" className="block text-sm font-medium text-slate-700 mb-1.5">
-                        GitHub handle
-                      </label>
-                      <input
-                        id="reg-gh"
-                        type="text"
-                        value={githubHandle}
-                        onChange={(e) => setGithubHandle(e.target.value)}
-                        placeholder="username"
-                        className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="reg-spec" className="block text-sm font-medium text-slate-700 mb-1.5">
-                      Specialty
-                    </label>
-                    <input
-                      id="reg-spec"
-                      type="text"
-                      value={specialty}
-                      onChange={(e) => setSpecialty(e.target.value)}
-                      placeholder="e.g. Mobile UI & Navigation"
-                      className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                      placeholder="name@university.edu"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/15"
                     />
                   </div>
 
                   <div>
-                    <label htmlFor="reg-password" className="block text-sm font-medium text-slate-700 mb-1.5">
+                    <label
+                      htmlFor="reg-password"
+                      className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+                    >
                       Password
                     </label>
-                    <input
-                      id="reg-password"
-                      type="password"
-                      required
-                      minLength={6}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Minimum 6 characters"
-                      className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                    />
+                    <div className="relative">
+                      <input
+                        id="reg-password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        required
+                        minLength={6}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="At least 6 characters"
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/15"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="w-full h-11 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+                    className="w-full mt-2 inline-flex items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60 transition-colors cursor-pointer"
                   >
-                    {submitting ? 'Creating account...' : 'Create Account'}
+                    {submitting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Creating account...
+                      </>
+                    ) : (
+                      <>
+                        Create Account
+                        <ArrowRight className="h-4 w-4" />
+                      </>
+                    )}
                   </button>
                 </form>
 
-                <p className="mt-5 text-center text-sm text-slate-600">
-                  Already registered?{' '}
+                <p className="mt-6 text-center text-sm text-slate-500">
+                  Already have an account?{' '}
                   <button
                     type="button"
-                    onClick={() => {
-                      setError(null);
-                      setEmail('');
-                      setPassword('');
-                      setScreen('login');
-                    }}
-                    className="font-semibold text-blue-600 hover:text-blue-700"
+                    onClick={() => switchScreen('login')}
+                    className="font-semibold text-[#2563EB] hover:text-blue-700 cursor-pointer"
                   >
                     Sign in
                   </button>
@@ -450,108 +445,62 @@ export function AuthFlow({
 
             {screen === 'forgot' && (
               <>
-                <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Reset password</h2>
-                <p className="mt-1 text-sm text-slate-600">
-                  Enter your account email and choose a new password.
+                <h2 className="text-xl font-bold text-[#0B132B] tracking-tight">
+                  Reset your password
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Enter your email and we will send a Supabase password recovery link.
                 </p>
 
-                {error && (
-                  <div className="mt-4 rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-sm text-red-700">
-                    {error}
-                  </div>
-                )}
-                {successMsg && (
-                  <div className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-sm text-emerald-700">
-                    {successMsg}
-                  </div>
-                )}
-
-                <form onSubmit={handleForgotSubmit} className="mt-5 space-y-4">
+                <form onSubmit={handleForgot} className="mt-6 space-y-4">
                   <div>
-                    <label htmlFor="forgot-email" className="block text-sm font-medium text-slate-700 mb-1.5">
-                      Account email
+                    <label
+                      htmlFor="forgot-email"
+                      className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+                    >
+                      Email address
                     </label>
                     <input
                       id="forgot-email"
                       type="email"
+                      autoComplete="email"
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@teamflow.edu"
-                      className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                      placeholder="name@university.edu"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/15"
                     />
                   </div>
-                  <div>
-                    <label htmlFor="forgot-new" className="block text-sm font-medium text-slate-700 mb-1.5">
-                      New password
-                    </label>
-                    <input
-                      id="forgot-new"
-                      type="password"
-                      required
-                      minLength={6}
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="At least 6 characters"
-                      className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                    />
-                  </div>
+
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="w-full h-11 rounded-xl bg-[#0B132B] hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60 transition-colors cursor-pointer"
                   >
-                    {submitting ? 'Sending reset link...' : 'Send Reset Link'}
+                    {submitting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Sending link...
+                      </>
+                    ) : (
+                      'Send Reset Link'
+                    )}
                   </button>
                 </form>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setScreen('login');
-                  }}
-                  className="mt-4 w-full text-center text-sm font-medium text-slate-600 hover:text-slate-900"
-                >
-                  Back to sign in
-                </button>
+                <p className="mt-6 text-center text-sm text-slate-500">
+                  Remembered it?{' '}
+                  <button
+                    type="button"
+                    onClick={() => switchScreen('login')}
+                    className="font-semibold text-[#2563EB] hover:text-blue-700 cursor-pointer"
+                  >
+                    Back to sign in
+                  </button>
+                </p>
               </>
             )}
           </div>
-
-          {/* Quick Role Switcher for Local Preview Mode */}
-          {screen === 'login' && (
-            <div className="mt-6">
-              <p className="text-xs font-medium text-slate-500 mb-3">
-                Or open local preview mode as a five-member team persona:
-              </p>
-              <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl bg-white overflow-hidden">
-                {profiles.slice(0, 5).map((member) => (
-                  <button
-                    key={member.id}
-                    type="button"
-                    onClick={() => onQuickSignIn(member.id)}
-                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors cursor-pointer min-h-[48px]"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Avatar name={member.displayName} color={member.avatarColor} size="sm" />
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 truncate">
-                          {member.displayName}
-                        </p>
-                        <p className="text-xs text-slate-500 truncate">
-                          {member.role === 'leader' ? 'Team Leader' : 'Team Member'} · {member.email}
-                        </p>
-                      </div>
-                    </div>
-                    <span className="text-xs font-semibold text-blue-600 shrink-0 whitespace-nowrap">
-                      Sign in
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>

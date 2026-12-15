@@ -1,4 +1,4 @@
-export type UserRole = 'leader' | 'member';
+export type MemberRole = 'owner' | 'member';
 
 export type TaskStatus =
   | 'not_started'
@@ -6,186 +6,99 @@ export type TaskStatus =
   | 'submitted_for_review'
   | 'completed';
 
-export type TaskPriority = 'high' | 'medium' | 'low';
+export type TaskPriority = 'low' | 'medium' | 'high';
 
-export type ActivityType =
-  | 'task_assigned'
-  | 'status_changed'
-  | 'github_commit'
-  | 'submitted_for_review'
-  | 'task_completed'
-  | 'project_updated'
-  | 'plan_confirmed'
-  | 'document_indexed';
+export type ActivityType = 'commit' | 'status_change' | 'assignment';
 
-export type NotificationType =
-  | 'task_assigned'
-  | 'deadline_reminder'
-  | 'overdue_alert'
-  | 'github_commit'
-  | 'review_update'
-  | 'task_completed';
-
-export interface UserProfile {
-  id: string;
-  displayName: string;
+export interface Profile {
+  user_id: string;
+  display_name: string;
   email: string;
-  role: UserRole;
-  specialty: string;
-  githubHandle: string;
-  avatarColor: string;
-  createdAt: string;
-}
-
-export interface ProjectMember {
-  projectId: string;
-  userId: string;
-  role: UserRole;
-  joinedAt: string;
 }
 
 export interface Project {
-  id: string;
-  ownerId: string;
+  project_id: string;
+  owner_id: string;
   title: string;
-  description: string;
-  ideaSynopsis: string;
-  repositoryOwner: string;
-  repositoryName: string;
-  createdAt: string;
-  updatedAt: string;
+  description: string | null;
+  idea_text: string | null;
+  repository_owner: string | null;
+  repository_name: string | null;
+  created_at?: string;
+}
+
+export interface ProjectMember {
+  project_id: string;
+  user_id: string;
+  role: MemberRole;
+  joined_at?: string;
 }
 
 export interface ProjectPhase {
-  id: string;
-  projectId: string;
-  phaseName: string;
-  description: string;
-  phaseOrder: number;
-  isDraft: boolean;
+  phase_id: string;
+  project_id: string;
+  phase_name: string;
+  phase_order: number;
+  is_draft: boolean;
 }
 
 export interface ProjectTask {
-  id: string;
-  projectId: string;
-  phaseId: string;
-  taskCode: string; // e.g., TASK-01
+  task_id: string;
+  project_id: string;
+  phase_id: string | null;
+  task_code: string;
   title: string;
-  description: string;
-  assignedTo: string | null;
+  description: string | null;
+  assigned_to: string | null;
   priority: TaskPriority;
   status: TaskStatus;
-  dueDate: string | null; // YYYY-MM-DD
-  estimatedEffort: number; // hours
-  dependencies: string[];
-  taskOrder: number;
-  isDraft: boolean;
-  createdAt: string;
-  updatedAt: string;
+  due_date: string | null; // YYYY-MM-DD
+  estimated_effort: number | null;
+  task_order: number;
+  is_draft: boolean;
 }
 
 export interface GithubCommit {
-  id: string;
-  projectId: string;
-  taskId: string | null;
-  taskCode: string | null;
-  githubSha: string;
-  author: string;
-  message: string;
-  commitUrl: string;
-  committedAt: string;
+  commit_id: string;
+  project_id: string;
+  task_id: string | null;
+  github_sha: string;
+  author: string | null;
+  message: string | null;
+  commit_url: string | null;
+  committed_at: string;
 }
 
 export interface TaskActivity {
-  id: string;
-  projectId: string;
-  taskId: string | null;
-  taskCode: string | null;
-  actorId: string | null;
-  actorName: string;
-  oldStatus: TaskStatus | null;
-  newStatus: TaskStatus | null;
-  activityType: ActivityType;
-  summary: string;
-  createdAt: string;
+  activity_id: string;
+  project_id: string;
+  task_id: string | null;
+  actor_id: string | null;
+  old_status: TaskStatus | null;
+  new_status: TaskStatus | null;
+  activity_type: ActivityType;
+  message: string | null;
+  created_at: string;
 }
 
-export interface AppNotification {
-  id: string;
-  projectId: string;
-  recipientId: string; // userId or 'all'
-  title: string;
-  body: string;
-  notificationType: NotificationType;
-  readAt: string | null;
-  createdAt: string;
-}
-
-export interface DocumentChunk {
-  id: string;
-  projectId: string;
-  sourceName: string;
-  chunkIndex: number;
-  content: string;
-}
-
-export interface ProjectDocument {
-  id: string;
-  projectId: string;
-  fileName: string;
-  mimeType: string;
-  sizeBytes: number;
-  chunkCount: number;
-  status: 'uploading' | 'indexing' | 'indexed' | 'error';
-  uploadedBy: string;
-  uploadedAt: string;
-  errorMessage?: string;
+/**
+ * Row returned directly by the PostgreSQL `project_progress` view.
+ * Always display `percent`, `completed`, and `total` from this view.
+ */
+export interface ProjectProgressRow {
+  project_id: string;
+  total: number;
+  completed: number;
+  percent: number;
 }
 
 export interface ChatMessage {
   id: string;
-  projectId: string;
+  project_id: string;
   role: 'user' | 'assistant';
   content: string;
   sources?: string[];
-  createdAt: string;
-}
-
-export interface GeneratedDraftTask {
-  id: string;
-  taskCode: string;
-  title: string;
-  description: string;
-  priority: TaskPriority;
-  effortHours: number;
-  dependencies: string[];
-}
-
-export interface GeneratedDraftPhase {
-  id: string;
-  name: string;
-  description: string;
-  order: number;
-  tasks: GeneratedDraftTask[];
-}
-
-export interface ProjectProgressSummary {
-  projectId: string;
-  totalTasks: number;
-  completedTasks: number;
-  inProgressTasks: number;
-  reviewTasks: number;
-  notStartedTasks: number;
-  overdueTasks: number;
-  progressPercent: number;
-  phases: Array<{
-    phaseId: string;
-    phaseName: string;
-    phaseOrder: number;
-    totalTasks: number;
-    completedTasks: number;
-    progressPercent: number;
-  }>;
+  created_at: string;
 }
 
 export type MainTab = 'home' | 'projects' | 'my-tasks' | 'activity' | 'profile';

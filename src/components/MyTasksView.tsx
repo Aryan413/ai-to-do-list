@@ -1,255 +1,205 @@
-import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Clock } from 'lucide-react';
-import type { Project, ProjectTask, TaskPriority, TaskStatus, UserProfile } from '../types';
+import { useMemo, useState } from 'react';
+import { AlertCircle, AlertTriangle, CheckSquare, X } from 'lucide-react';
+import type { Profile, Project, ProjectTask, TaskStatus } from '../types';
 import {
-  formatShortDate,
-  isTaskDueToday,
-  isTaskOverdue,
   PRIORITY_META,
   STATUS_META,
-} from '../data/store';
+  formatShortDate,
+  isTaskOverdue,
+} from '../lib/formatters';
+import { logTaskActivity, updateTask } from '../lib/supabaseService';
 
 interface MyTasksViewProps {
-  currentUser: UserProfile;
+  currentUser: Profile;
   projects: Project[];
   tasks: ProjectTask[];
-  onUpdateTask: (taskId: string, updates: Partial<Pick<ProjectTask, 'status'>>) => void;
-  onOpenTask: (task: ProjectTask) => void;
-  onOpenProject: (projectId: string) => void;
+  onSelectTask: (task: ProjectTask) => void;
+  onRefresh: () => Promise<void>;
 }
+
+const STATUS_OPTIONS: TaskStatus[] = [
+  'not_started',
+  'in_progress',
+  'submitted_for_review',
+  'completed',
+];
 
 export function MyTasksView({
   currentUser,
   projects,
   tasks,
-  onUpdateTask,
-  onOpenTask,
-  onOpenProject,
+  onSelectTask,
+  onRefresh,
 }: MyTasksViewProps) {
-  const [filterScope, setFilterScope] = useState<'all' | 'overdue' | 'today' | 'active' | 'completed'>('all');
-  const [priorityFilter, setPriorityFilter] = useState<TaskPriority | 'all'>('all');
-  const [ruleAlert, setRuleAlert] = useState<string | null>(null);
+  const [filter, setFilter] = useState<'all' | 'active' | 'overdue' | 'completed'>('active');
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const projectById = new Map(projects.map((p) => [p.id, p]));
-  const myTasks = tasks.filter(
-    (t) => !t.isDraft && t.assignedTo === currentUser.id && projectById.has(t.projectId),
+  const projectMap = useMemo(() => new Map(projects.map((p) => [p.project_id, p])), [projects]);
+
+  const myTasks = useMemo(
+    () => tasks.filter((t) => !t.is_draft && t.assigned_to === currentUser.user_id),
+    [tasks, currentUser.user_id],
   );
 
-  const overdueCount = myTasks.filter((t) => isTaskOverdue(t)).length;
-  const todayCount = myTasks.filter((t) => isTaskDueToday(t)).length;
-  const completedCount = myTasks.filter((t) => t.status === 'completed').length;
+  const overdueCount = useMemo(() => myTasks.filter(isTaskOverdue).length, [myTasks]);
 
-  const visibleTasks = myTasks
-    .filter((t) => {
-      if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
-      if (filterScope === 'overdue') return isTaskOverdue(t);
-      if (filterScope === 'today') return isTaskDueToday(t);
-      if (filterScope === 'active') return t.status !== 'completed';
-      if (filterScope === 'completed') return t.status === 'completed';
+  const visibleTasks = useMemo(() => {
+    const filtered = myTasks.filter((t) => {
+      if (filter === 'active') return t.status !== 'completed';
+      if (filter === 'overdue') return isTaskOverdue(t);
+      if (filter === 'completed') return t.status === 'completed';
       return true;
-    })
-    .sort((a, b) => {
+    });
+
+    return filtered.sort((a, b) => {
       const aOver = isTaskOverdue(a) ? 0 : 1;
       const bOver = isTaskOverdue(b) ? 0 : 1;
       if (aOver !== bOver) return aOver - bOver;
-      return (a.dueDate ?? '9999-12-31').localeCompare(b.dueDate ?? '9999-12-31');
+      return (a.due_date ?? '9999-12-31').localeCompare(b.due_date ?? '9999-12-31');
     });
+  }, [myTasks, filter]);
 
-  const handleStatusChange = (task: ProjectTask, next: TaskStatus) => {
-    setRuleAlert(null);
-    const proj = projectById.get(task.projectId);
-    const canApprove = currentUser.role === 'leader' || proj?.ownerId === currentUser.id;
-    if (next === 'completed' && !canApprove) {
-      setRuleAlert(
-        `Only a Team Leader can approve ${task.taskCode} as Completed. Move it to Submitted for Review once ready.`,
-      );
-      return;
+  const handleStatusChange = async (task: ProjectTask, nextStatus: TaskStatus) => {
+    if (nextStatus === task.status) return;
+    setError(null);
+    setBusyTaskId(task.task_id);
+    try {
+      await updateTask(task.task_id, { status: nextStatus });
+      await logTaskActivity({
+        project_id: task.project_id,
+        task_id: task.task_id,
+        actor_id: currentUser.user_id,
+        old_status: task.status,
+        new_status: nextStatus,
+        activity_type: 'status_change',
+        message: `changed ${task.task_code} to ${STATUS_META[nextStatus].label}`,
+      });
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update task status.');
+    } finally {
+      setBusyTaskId(null);
     }
-    onUpdateTask(task.id, { status: next });
   };
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">My Tasks</h1>
-          <p className="text-sm text-slate-600 mt-0.5">
-            Personal deliverables assigned to {currentUser.displayName}
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#2563EB]">
+            Personal Queue
+          </p>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B132B] tracking-tight mt-1">
+            My Tasks
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Tasks assigned directly to {currentUser.display_name}. Overdue items are highlighted.
           </p>
         </div>
 
-        <div className="flex items-center gap-4 text-xs font-mono tabular-nums text-slate-600">
-          <span>{myTasks.length} assigned</span>
-          <span aria-hidden="true">·</span>
-          <span className={overdueCount > 0 ? 'text-red-600 font-semibold' : ''}>
-            {overdueCount} overdue
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>{todayCount} due today</span>
-          <span aria-hidden="true">·</span>
-          <span className="text-emerald-700 font-semibold">{completedCount} done</span>
-        </div>
-      </div>
-
-      {/* Filter Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
+        <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-1 self-start sm:self-auto">
           {(
             [
-              ['all', 'All'],
-              ['overdue', `Overdue (${overdueCount})`],
-              ['today', `Today (${todayCount})`],
-              ['active', 'Open'],
-              ['completed', 'Completed'],
+              { id: 'active', label: 'Active' },
+              { id: 'overdue', label: `Overdue (${overdueCount})` },
+              { id: 'completed', label: 'Completed' },
+              { id: 'all', label: 'All' },
             ] as const
-          ).map(([id, label]) => (
+          ).map((item) => (
             <button
-              key={id}
+              key={item.id}
               type="button"
-              onClick={() => setFilterScope(id)}
-              className={`h-9 px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                filterScope === id
-                  ? 'bg-white text-[#0B132B] shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+              onClick={() => setFilter(item.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                filter === item.id
+                  ? 'bg-[#0B132B] text-white'
+                  : 'text-slate-600 hover:text-[#0B132B]'
               }`}
             >
-              {label}
+              {item.label}
             </button>
           ))}
         </div>
-
-        <select
-          value={priorityFilter}
-          onChange={(e) => setPriorityFilter(e.target.value as TaskPriority | 'all')}
-          aria-label="Filter my tasks by priority"
-          className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 sm:w-44"
-        >
-          <option value="all">All Priorities</option>
-          <option value="high">High Priority</option>
-          <option value="medium">Medium Priority</option>
-          <option value="low">Low Priority</option>
-        </select>
       </div>
 
-      {ruleAlert && (
-        <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs font-medium text-amber-800 flex items-center justify-between gap-3">
-          <span>{ruleAlert}</span>
+      {error && (
+        <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-800 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
+            <span>{error}</span>
+          </div>
           <button
             type="button"
-            onClick={() => setRuleAlert(null)}
-            className="underline cursor-pointer shrink-0"
+            onClick={() => setError(null)}
+            className="text-red-500 hover:text-red-700 cursor-pointer"
           >
-            Dismiss
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
-      {/* Tasks List */}
       {visibleTasks.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center">
-          <CheckCircle2 className="h-8 w-8 text-slate-300 mx-auto mb-3" />
-          <h2 className="text-base font-bold text-slate-900">No tasks in this view</h2>
+        <div className="bg-white rounded-2xl border border-dashed border-slate-200 p-10 text-center">
+          <CheckSquare className="h-8 w-8 text-slate-300 mx-auto" />
+          <p className="mt-3 text-base font-semibold text-[#0B132B]">No tasks in this view</p>
           <p className="mt-1 text-sm text-slate-500">
-            {filterScope === 'all'
-              ? 'No tasks are currently assigned to you.'
-              : 'Try switching to All tasks to view your full assignment list.'}
+            {myTasks.length === 0
+              ? 'When a project owner assigns tasks to you, they will appear here.'
+              : 'Switch the filter above to see your other assigned tasks.'}
           </p>
         </div>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden">
+        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden divide-y divide-slate-100">
           {visibleTasks.map((task) => {
             const overdue = isTaskOverdue(task);
-            const dueToday = isTaskDueToday(task);
-            const proj = projectById.get(task.projectId);
-            const priorityMeta = PRIORITY_META[task.priority];
-            const canApprove =
-              currentUser.role === 'leader' || proj?.ownerId === currentUser.id;
-
+            const proj = projectMap.get(task.project_id);
             return (
               <div
-                key={task.id}
-                className={`p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4 transition-colors ${
-                  overdue ? 'bg-red-50/40' : 'hover:bg-slate-50/60'
+                key={task.task_id}
+                className={`px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  overdue ? 'bg-red-50/50' : 'hover:bg-slate-50/70'
                 }`}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                    <span className="font-mono font-semibold text-blue-700">{task.taskCode}</span>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      onClick={() => onOpenProject(task.projectId)}
-                      className="hover:text-blue-700 font-medium cursor-pointer"
-                    >
-                      {proj?.title}
-                    </button>
-                    <span aria-hidden="true">·</span>
-                    <span className={priorityMeta.textClass}>{priorityMeta.label}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums inline-flex items-center gap-1">
-                      <Clock className="h-3 w-3 text-slate-400" />
-                      {task.estimatedEffort}h
+                <button
+                  type="button"
+                  onClick={() => onSelectTask(task)}
+                  className="text-left min-w-0 flex-1 cursor-pointer"
+                >
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-mono font-bold text-[#2563EB]">{task.task_code}</span>
+                    {proj && <span className="text-slate-500 truncate">· {proj.title}</span>}
+                    <span className={PRIORITY_META[task.priority].textClass}>
+                      · {PRIORITY_META[task.priority].label}
                     </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => onOpenTask(task)}
-                    className="mt-1.5 text-left block w-full cursor-pointer"
-                  >
-                    <p className="text-base font-semibold text-slate-900 hover:text-blue-700 transition-colors">
-                      {task.title}
-                    </p>
-                    {task.description && (
-                      <p className="mt-1 text-xs text-slate-600 line-clamp-2">
-                        {task.description}
-                      </p>
+                    {overdue && (
+                      <span className="inline-flex items-center gap-1 font-semibold text-red-700">
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        Overdue ({formatShortDate(task.due_date)})
+                      </span>
                     )}
-                  </button>
+                    {!overdue && task.due_date && (
+                      <span className="text-slate-500 tabular-nums">
+                        · Due {formatShortDate(task.due_date)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-sm font-semibold text-[#0B132B]">{task.title}</p>
+                </button>
 
-                  {(overdue || dueToday || task.dueDate) && (
-                    <div className="mt-2 flex items-center gap-1.5 text-xs font-mono tabular-nums">
-                      {overdue ? (
-                        <span className="inline-flex items-center gap-1 font-semibold text-red-600">
-                          <AlertTriangle className="h-3.5 w-3.5" />
-                          Overdue since {formatShortDate(task.dueDate)}
-                        </span>
-                      ) : dueToday ? (
-                        <span className="font-semibold text-amber-700">
-                          Due today ({formatShortDate(task.dueDate)})
-                        </span>
-                      ) : (
-                        <span className="text-slate-500">
-                          Due {formatShortDate(task.dueDate)}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2.5 shrink-0">
-                  <select
-                    value={task.status}
-                    onChange={(e) => handleStatusChange(task, e.target.value as TaskStatus)}
-                    aria-label={`Update status for ${task.taskCode}`}
-                    className={`h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold ${STATUS_META[task.status].textClass}`}
-                  >
-                    <option value="not_started">Not Started</option>
-                    <option value="in_progress">In Progress</option>
-                    <option value="submitted_for_review">Submitted for Review</option>
-                    <option value="completed">
-                      Completed {!canApprove ? '(Leader)' : ''}
+                <select
+                  aria-label={`Update status for ${task.task_code}`}
+                  value={task.status}
+                  disabled={busyTaskId === task.task_id}
+                  onChange={(e) => void handleStatusChange(task, e.target.value as TaskStatus)}
+                  className={`rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold focus:border-[#2563EB] focus:outline-none shrink-0 ${STATUS_META[task.status].textClass}`}
+                >
+                  {STATUS_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {STATUS_META[opt].label}
                     </option>
-                  </select>
-
-                  <button
-                    type="button"
-                    onClick={() => onOpenTask(task)}
-                    className="h-10 px-3.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
-                  >
-                    Details
-                  </button>
-                </div>
+                  ))}
+                </select>
               </div>
             );
           })}

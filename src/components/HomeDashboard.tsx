@@ -6,316 +6,364 @@ import {
   Clock,
   FolderKanban,
   GitCommitHorizontal,
+  ListChecks,
   Plus,
+  UserCheck,
 } from 'lucide-react';
 import type {
+  Profile,
   Project,
-  ProjectPhase,
+  ProjectProgressRow,
   ProjectTask,
   TaskActivity,
-  UserProfile,
 } from '../types';
 import {
-  computeProjectProgress,
+  STATUS_META,
   formatRelativeTime,
   formatShortDate,
   isTaskDueToday,
   isTaskOverdue,
-  PRIORITY_META,
-  STATUS_META,
-  todayIsoDate,
-} from '../data/store';
+} from '../lib/formatters';
+import { Avatar } from './Avatar';
 
 interface HomeDashboardProps {
-  currentUser: UserProfile;
-  userProjects: Project[];
-  phases: ProjectPhase[];
+  currentUser: Profile;
+  projects: Project[];
   tasks: ProjectTask[];
   activities: TaskActivity[];
-  profiles: UserProfile[];
-  onOpenProject: (projectId: string, subTab?: 'overview' | 'roadmap' | 'tasks') => void;
-  onCreateProject: () => void;
-  onOpenTask: (task: ProjectTask) => void;
-  onOpenActivity: () => void;
-  onOpenMyTasks: () => void;
+  profiles: Profile[];
+  progressByProject: Record<string, ProjectProgressRow>;
+  onOpenProject: (projectId: string) => void;
+  onSelectTask: (task: ProjectTask) => void;
+  onGoToProjects: () => void;
+  onGoToActivity: () => void;
 }
 
 export function HomeDashboard({
   currentUser,
-  userProjects,
-  phases,
+  projects,
   tasks,
   activities,
   profiles,
+  progressByProject,
   onOpenProject,
-  onCreateProject,
-  onOpenTask,
-  onOpenActivity,
-  onOpenMyTasks,
+  onSelectTask,
+  onGoToProjects,
+  onGoToActivity,
 }: HomeDashboardProps) {
-  const projectIds = new Set(userProjects.map((p) => p.id));
-  const activeTasks = tasks.filter((t) => projectIds.has(t.projectId) && !t.isDraft);
-  const completedTasks = activeTasks.filter((t) => t.status === 'completed');
-  const pendingTasks = activeTasks.filter((t) => t.status !== 'completed');
+  const activeTasks = tasks.filter((t) => !t.is_draft);
+  const completedCount = activeTasks.filter((t) => t.status === 'completed').length;
+  const pendingCount = activeTasks.filter((t) => t.status !== 'completed').length;
   const overdueTasks = activeTasks.filter((t) => isTaskOverdue(t));
+  const todayTasks = activeTasks.filter((t) => isTaskDueToday(t));
 
-  const overallPercent =
-    activeTasks.length === 0 ? 0 : Math.round((completedTasks.length / activeTasks.length) * 100);
-
-  const todaysTasks = activeTasks
-    .filter((t) => isTaskDueToday(t) || (t.assignedTo === currentUser.id && t.status === 'in_progress'))
-    .slice(0, 5);
-
-  const today = todayIsoDate(0);
   const upcomingDeadlines = activeTasks
-    .filter((t) => t.status !== 'completed' && t.dueDate && t.dueDate >= today)
-    .sort((a, b) => (a.dueDate ?? '').localeCompare(b.dueDate ?? ''))
-    .slice(0, 5);
-
-  const recentActivity = activities
-    .filter((a) => projectIds.has(a.projectId))
+    .filter((t) => t.status !== 'completed' && Boolean(t.due_date))
+    .sort((a, b) => (a.due_date ?? '').localeCompare(b.due_date ?? ''))
     .slice(0, 6);
 
-  const projectById = new Map(userProjects.map((p) => [p.id, p]));
-  const profileById = new Map(profiles.map((p) => [p.id, p]));
+  const profileMap = new Map(profiles.map((p) => [p.user_id, p]));
+  const projectMap = new Map(projects.map((p) => [p.project_id, p]));
+
+  const primaryProject = projects[0] ?? null;
+  const primaryProgress = primaryProject
+    ? progressByProject[primaryProject.project_id] ?? {
+        project_id: primaryProject.project_id,
+        total: 0,
+        completed: 0,
+        percent: 0,
+      }
+    : null;
+
+  const firstName = currentUser.display_name.split(' ')[0] || currentUser.display_name;
 
   return (
     <div className="space-y-6">
-      {/* Welcome Banner */}
-      <div className="bg-[#0B132B] text-white rounded-2xl p-6 sm:p-7 flex flex-col md:flex-row md:items-center md:justify-between gap-6">
-        <div className="max-w-2xl">
-          <p className="text-xs font-medium text-blue-300">
-            {currentUser.role === 'leader' ? 'Team Leader Workspace' : 'Team Member Workspace'} ·{' '}
-            {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
+      {/* Header Greeting */}
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#2563EB]">
+            Workspace Overview
           </p>
-          <h1 className="mt-1.5 text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Welcome back, {currentUser.displayName.split(' ')[0]}
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B132B] tracking-tight mt-1">
+            Welcome back, {firstName}
           </h1>
-          <p className="mt-2 text-sm text-slate-300 leading-relaxed">
-            {overdueTasks.length > 0
-              ? `You have ${overdueTasks.length} overdue ${overdueTasks.length === 1 ? 'task' : 'tasks'} and ${pendingTasks.length} active deliverables across ${userProjects.length} ${userProjects.length === 1 ? 'project' : 'projects'}.`
-              : `All deadlines are on track with ${overallPercent}% overall completion across ${userProjects.length} active ${userProjects.length === 1 ? 'project' : 'projects'}.`}
+          <p className="text-sm text-slate-500 mt-1">
+            Live summary across your Supabase projects, tasks, and recent team activity.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          {currentUser.role === 'leader' && (
-            <button
-              type="button"
-              onClick={onCreateProject}
-              className="h-11 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="h-4 w-4" />
-              <span>New Project</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onOpenMyTasks}
-            className="h-11 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <span>My Tasks</span>
-            <ArrowRight className="h-4 w-4" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onGoToProjects}
+          className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 transition-colors cursor-pointer self-start sm:self-auto"
+        >
+          <Plus className="h-4 w-4" />
+          New Project
+        </button>
       </div>
 
-      {/* 5 Key Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">Total Projects</p>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-900">
-            {userProjects.length}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">Authorized spaces</p>
+      {/* KPI Metrics Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200 p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">Projects</span>
+            <FolderKanban className="h-4 w-4 text-[#2563EB]" />
+          </div>
+          <p className="mt-2 text-2xl font-bold text-[#0B132B] tabular-nums">{projects.length}</p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">Total Tasks</p>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-900">
+        <div className="bg-white rounded-2xl border border-slate-200 p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">Total Tasks</span>
+            <ListChecks className="h-4 w-4 text-slate-500" />
+          </div>
+          <p className="mt-2 text-2xl font-bold text-[#0B132B] tabular-nums">
             {activeTasks.length}
           </p>
-          <p className="mt-1 text-xs text-slate-500">Confirmed active</p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">Completed</p>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-700">
-            {completedTasks.length}
-          </p>
-          <p className="mt-1 text-xs text-emerald-700 font-mono tabular-nums">
-            {overallPercent}% verified
-          </p>
+        <div className="bg-white rounded-2xl border border-slate-200 p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">Completed</span>
+            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+          </div>
+          <p className="mt-2 text-2xl font-bold text-emerald-700 tabular-nums">{completedCount}</p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">Pending</p>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-blue-700">
-            {pendingTasks.length}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">Open or in review</p>
+        <div className="bg-white rounded-2xl border border-slate-200 p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">Pending</span>
+            <Clock className="h-4 w-4 text-amber-600" />
+          </div>
+          <p className="mt-2 text-2xl font-bold text-[#0B132B] tabular-nums">{pendingCount}</p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 col-span-2 sm:col-span-1">
-          <p className="text-xs font-medium text-slate-500">Overdue</p>
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 col-span-2 lg:col-span-1">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">Overdue</span>
+            <AlertTriangle
+              className={`h-4 w-4 ${overdueTasks.length > 0 ? 'text-red-600' : 'text-slate-400'}`}
+            />
+          </div>
           <p
-            className={`mt-2 text-2xl font-bold font-mono tabular-nums ${
-              overdueTasks.length > 0 ? 'text-red-600' : 'text-slate-900'
+            className={`mt-2 text-2xl font-bold tabular-nums ${
+              overdueTasks.length > 0 ? 'text-red-700' : 'text-[#0B132B]'
             }`}
           >
             {overdueTasks.length}
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            {overdueTasks.length > 0 ? 'Needs attention' : 'All on schedule'}
-          </p>
         </div>
       </div>
 
-      {/* Main 2-Column Dashboard Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Overall Progress + Today's Focus */}
-        <div className="lg:col-span-7 space-y-6">
-          {/* Overall Project Progress */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">Overall Project Progress</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Calculated strictly from tasks approved as Completed
-                </p>
-              </div>
-              <span className="text-2xl font-bold font-mono tabular-nums text-[#0B132B]">
-                {overallPercent}%
-              </span>
-            </div>
+      {/* Project Progress From Postgres `project_progress` View */}
+      <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6">
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="text-base font-bold text-[#0B132B]">Project Progress</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Completion percentage read directly from the database progress view.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onGoToProjects}
+            className="text-xs font-semibold text-[#2563EB] hover:text-blue-700 inline-flex items-center gap-1 cursor-pointer"
+          >
+            All Projects
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
 
-            <div className="mt-4 h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
+        {projects.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center">
+            <FolderKanban className="h-7 w-7 text-slate-300 mx-auto" />
+            <p className="mt-2 text-sm font-semibold text-slate-700">No projects yet</p>
+            <p className="mt-1 text-xs text-slate-500">
+              Create your first project to generate an AI roadmap and start tracking tasks.
+            </p>
+            <button
+              type="button"
+              onClick={onGoToProjects}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Create Project
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {primaryProject && primaryProgress && (
               <div
-                className="h-full rounded-full bg-blue-600 transition-all duration-300"
-                style={{ width: `${overallPercent}%` }}
-              />
-            </div>
-
-            <div className="mt-5 divide-y divide-slate-100">
-              {userProjects.length === 0 ? (
-                <div className="py-6 text-center">
-                  <p className="text-sm text-slate-600">You are not part of any projects yet.</p>
-                  {currentUser.role === 'leader' && (
-                    <button
-                      type="button"
-                      onClick={onCreateProject}
-                      className="mt-3 px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
-                    >
-                      Create First Project
-                    </button>
-                  )}
+                onClick={() => onOpenProject(primaryProject.project_id)}
+                className="rounded-xl bg-[#0B132B] text-white p-5 cursor-pointer hover:bg-[#131F42] transition-colors"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-blue-300">Active Project</p>
+                    <h3 className="text-lg font-bold tracking-tight mt-0.5 truncate">
+                      {primaryProject.title}
+                    </h3>
+                    {primaryProject.description && (
+                      <p className="text-xs text-slate-300 mt-1 line-clamp-2 max-w-2xl">
+                        {primaryProject.description}
+                      </p>
+                    )}
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="text-2xl font-bold tabular-nums">
+                      {primaryProgress.percent}%
+                    </span>
+                    <p className="text-xs text-slate-300 tabular-nums">
+                      {primaryProgress.completed} / {primaryProgress.total} completed
+                    </p>
+                  </div>
                 </div>
-              ) : (
-                userProjects.map((project) => {
-                  const progress = computeProjectProgress(project.id, phases, tasks);
+                <div className="mt-4 h-2 w-full rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#3B82F6] transition-all duration-300"
+                    style={{ width: `${Math.min(100, Math.max(0, primaryProgress.percent))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {projects.length > 1 && (
+              <div className="divide-y divide-slate-100">
+                {projects.slice(1, 5).map((project) => {
+                  const prog = progressByProject[project.project_id] ?? {
+                    project_id: project.project_id,
+                    total: 0,
+                    completed: 0,
+                    percent: 0,
+                  };
                   return (
                     <button
-                      key={project.id}
+                      key={project.project_id}
                       type="button"
-                      onClick={() => onOpenProject(project.id, 'overview')}
-                      className="w-full py-3.5 text-left flex items-center justify-between gap-4 hover:bg-slate-50 -mx-2 px-2 rounded-xl transition-colors cursor-pointer"
+                      onClick={() => onOpenProject(project.project_id)}
+                      className="w-full py-3 flex items-center justify-between gap-4 text-left hover:bg-slate-50 rounded-lg px-2 transition-colors cursor-pointer"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <FolderKanban className="h-4 w-4 text-blue-600 shrink-0" />
-                          <p className="text-sm font-semibold text-slate-900 truncate">
-                            {project.title}
-                          </p>
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums">
-                          <span>
-                            {progress.completedTasks}/{progress.totalTasks} completed
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{progress.reviewTasks} in review</span>
-                          {progress.overdueTasks > 0 && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="text-red-600 font-medium">
-                                {progress.overdueTasks} overdue
-                              </span>
-                            </>
-                          )}
-                        </div>
-                        <div className="mt-2 h-1.5 w-full max-w-md rounded-full bg-slate-100 overflow-hidden">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#0B132B] truncate">
+                          {project.title}
+                        </p>
+                        <p className="text-xs text-slate-500 tabular-nums">
+                          {prog.completed} of {prog.total} tasks completed
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0 w-36 sm:w-44">
+                        <div className="flex-1 h-1.5 rounded-full bg-slate-100 overflow-hidden">
                           <div
-                            className="h-full rounded-full bg-[#0B132B]"
-                            style={{ width: `${progress.progressPercent}%` }}
+                            className="h-full rounded-full bg-[#2563EB]"
+                            style={{ width: `${Math.min(100, Math.max(0, prog.percent))}%` }}
                           />
                         </div>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <span className="text-sm font-bold font-mono tabular-nums text-slate-900">
-                          {progress.progressPercent}%
+                        <span className="text-xs font-semibold text-[#0B132B] tabular-nums w-9 text-right">
+                          {prog.percent}%
                         </span>
                       </div>
                     </button>
                   );
-                })
-              )}
-            </div>
-          </section>
-
-          {/* Today's Tasks */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
-            <div className="flex items-center justify-between gap-4 mb-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">Today&apos;s Tasks</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Due today or actively in progress
-                </p>
+                })}
               </div>
-              <button
-                type="button"
-                onClick={onOpenMyTasks}
-                className="text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer whitespace-nowrap"
-              >
-                View all
-              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Main 2-column grid: Today & Deadlines + Live Team Activity */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Today's Tasks & Upcoming Deadlines */}
+        <div className="lg:col-span-7 space-y-6">
+          <section className="bg-white rounded-2xl border border-slate-200 p-5">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-base font-bold text-[#0B132B]">Due Today</h2>
+              <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                {todayTasks.length} {todayTasks.length === 1 ? 'task' : 'tasks'}
+              </span>
             </div>
 
-            {todaysTasks.length === 0 ? (
-              <div className="py-8 text-center text-sm text-slate-500">
-                No tasks scheduled specifically for today.
-              </div>
+            {todayTasks.length === 0 ? (
+              <p className="text-sm text-slate-500 py-4">
+                No tasks are due today across your active projects.
+              </p>
             ) : (
               <div className="divide-y divide-slate-100">
-                {todaysTasks.map((task) => {
-                  const assignee = task.assignedTo ? profileById.get(task.assignedTo) : null;
-                  const proj = projectById.get(task.projectId);
-                  const statusMeta = STATUS_META[task.status];
-                  const priorityMeta = PRIORITY_META[task.priority];
+                {todayTasks.map((task) => {
+                  const assignee = task.assigned_to ? profileMap.get(task.assigned_to) : null;
+                  const proj = projectMap.get(task.project_id);
                   return (
                     <button
-                      key={task.id}
+                      key={task.task_id}
                       type="button"
-                      onClick={() => onOpenTask(task)}
-                      className="w-full py-3.5 text-left flex items-start justify-between gap-4 hover:bg-slate-50 -mx-2 px-2 rounded-xl transition-colors cursor-pointer"
+                      onClick={() => onSelectTask(task)}
+                      className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 rounded-lg px-2 transition-colors cursor-pointer"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 text-xs text-slate-500">
-                          <span className="font-mono font-semibold text-slate-900">
-                            {task.taskCode}
+                          <span className="font-mono font-semibold text-[#2563EB]">
+                            {task.task_code}
                           </span>
-                          <span aria-hidden="true">·</span>
-                          <span className={statusMeta.textClass}>{statusMeta.label}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className={priorityMeta.textClass}>{priorityMeta.label}</span>
+                          {proj && <span className="truncate">· {proj.title}</span>}
                         </div>
-                        <p className="mt-1 text-sm font-semibold text-slate-900 truncate">
+                        <p className="text-sm font-semibold text-[#0B132B] truncate mt-0.5">
                           {task.title}
                         </p>
-                        <p className="mt-0.5 text-xs text-slate-500 truncate">
-                          {proj?.title} · {assignee ? assignee.displayName : 'Unassigned'}
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className={`text-xs font-medium ${STATUS_META[task.status].textClass}`}>
+                          {STATUS_META[task.status].label}
+                        </span>
+                        {assignee && <Avatar name={assignee.display_name} seed={assignee.user_id} size="xs" />}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="bg-white rounded-2xl border border-slate-200 p-5">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-base font-bold text-[#0B132B]">Upcoming & Overdue Deadlines</h2>
+              <Calendar className="h-4 w-4 text-slate-400" />
+            </div>
+
+            {upcomingDeadlines.length === 0 ? (
+              <p className="text-sm text-slate-500 py-4">
+                No pending tasks have due dates assigned yet.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {upcomingDeadlines.map((task) => {
+                  const overdue = isTaskOverdue(task);
+                  const proj = projectMap.get(task.project_id);
+                  return (
+                    <button
+                      key={task.task_id}
+                      type="button"
+                      onClick={() => onSelectTask(task)}
+                      className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 rounded-lg px-2 transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs text-slate-500">
+                          <span className="font-mono font-semibold text-[#2563EB]">
+                            {task.task_code}
+                          </span>
+                          {proj && <span className="truncate">· {proj.title}</span>}
+                        </div>
+                        <p className="text-sm font-medium text-[#0B132B] truncate mt-0.5">
+                          {task.title}
                         </p>
                       </div>
-                      <span className="text-xs font-mono tabular-nums text-slate-500 shrink-0 mt-1">
-                        {task.estimatedEffort}h
+                      <span
+                        className={`text-xs font-semibold tabular-nums shrink-0 ${
+                          overdue ? 'text-red-700' : 'text-slate-600'
+                        }`}
+                      >
+                        {overdue ? 'Overdue · ' : ''}
+                        {formatShortDate(task.due_date)}
                       </span>
                     </button>
                   );
@@ -325,110 +373,62 @@ export function HomeDashboard({
           </section>
         </div>
 
-        {/* Right Column: Upcoming Deadlines + Recent Team Activity */}
-        <div className="lg:col-span-5 space-y-6">
-          {/* Upcoming Deadlines */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
-            <h2 className="text-base font-bold text-slate-900">Upcoming Deadlines</h2>
-            <p className="text-xs text-slate-500 mt-0.5 mb-4">
-              Overdue alerts and upcoming target dates
+        {/* Live Team Activity */}
+        <section className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 flex flex-col">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-base font-bold text-[#0B132B]">Recent Team Activity</h2>
+            <button
+              type="button"
+              onClick={onGoToActivity}
+              className="text-xs font-semibold text-[#2563EB] hover:text-blue-700 cursor-pointer"
+            >
+              View all
+            </button>
+          </div>
+
+          {activities.length === 0 ? (
+            <p className="text-sm text-slate-500 py-6">
+              Activity will stream here live as tasks change status, get assigned, or receive GitHub
+              commits.
             </p>
-
-            {overdueTasks.length === 0 && upcomingDeadlines.length === 0 ? (
-              <p className="py-6 text-sm text-slate-500 text-center">No upcoming deadlines.</p>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {[...overdueTasks.slice(0, 2), ...upcomingDeadlines].slice(0, 5).map((task) => {
-                  const overdue = isTaskOverdue(task);
-                  const assignee = task.assignedTo ? profileById.get(task.assignedTo) : null;
-                  return (
-                    <button
-                      key={task.id}
-                      type="button"
-                      onClick={() => onOpenTask(task)}
-                      className="w-full py-3 text-left flex items-center justify-between gap-3 hover:bg-slate-50 -mx-2 px-2 rounded-xl transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-xs">
-                          {overdue ? (
-                            <AlertTriangle className="h-3.5 w-3.5 text-red-600 shrink-0" />
-                          ) : (
-                            <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                          )}
-                          <span className="font-mono font-semibold text-slate-800">
-                            {task.taskCode}
-                          </span>
-                          <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span className={overdue ? 'text-red-600 font-semibold' : 'text-slate-600'}>
-                            {overdue ? 'Overdue' : formatShortDate(task.dueDate)}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-sm font-medium text-slate-900 truncate">
-                          {task.title}
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          {assignee ? assignee.displayName : 'Unassigned'}
-                        </p>
-                      </div>
-                      <span className="text-xs font-mono tabular-nums text-slate-500 shrink-0">
-                        {formatShortDate(task.dueDate)}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* Recent Team Activity */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
-            <div className="flex items-center justify-between gap-4 mb-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">Recent Team Activity</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Commits, status transitions, and approvals
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenActivity}
-                className="text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer whitespace-nowrap"
-              >
-                Full feed
-              </button>
-            </div>
-
-            {recentActivity.length === 0 ? (
-              <p className="py-6 text-sm text-slate-500 text-center">No activity logged yet.</p>
-            ) : (
-              <div className="space-y-4">
-                {recentActivity.map((act) => (
-                  <div key={act.id} className="flex items-start gap-3">
-                    <div className="mt-0.5 h-7 w-7 rounded-lg bg-slate-100 flex items-center justify-center shrink-0 text-slate-600">
-                      {act.activityType === 'github_commit' ? (
-                        <GitCommitHorizontal className="h-4 w-4 text-blue-600" />
-                      ) : act.activityType === 'task_completed' ? (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {activities.slice(0, 7).map((item) => {
+                const actor = item.actor_id ? profileMap.get(item.actor_id) : null;
+                const proj = projectMap.get(item.project_id);
+                return (
+                  <div key={item.activity_id} className="py-3 flex items-start gap-3">
+                    <div className="mt-0.5 h-7 w-7 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                      {item.activity_type === 'commit' ? (
+                        <GitCommitHorizontal className="h-4 w-4 text-[#2563EB]" />
+                      ) : item.activity_type === 'assignment' ? (
+                        <UserCheck className="h-4 w-4 text-indigo-600" />
                       ) : (
-                        <Clock className="h-4 w-4 text-slate-500" />
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="text-sm text-slate-800 leading-snug">
-                        <span className="font-semibold text-slate-900">{act.actorName}</span>{' '}
-                        {act.summary}
+                        <span className="font-semibold text-[#0B132B]">
+                          {actor ? actor.display_name : 'System'}
+                        </span>{' '}
+                        {item.message ??
+                          (item.new_status
+                            ? `moved task to ${STATUS_META[item.new_status].label}`
+                            : 'updated a task')}
                       </p>
-                      <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
-                        {act.taskCode ? `${act.taskCode} · ` : ''}
-                        {formatRelativeTime(act.createdAt)}
-                      </p>
+                      <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
+                        {proj && <span className="truncate">{proj.title}</span>}
+                        <span>·</span>
+                        <span className="shrink-0">{formatRelativeTime(item.created_at)}</span>
+                      </div>
                     </div>
                   </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

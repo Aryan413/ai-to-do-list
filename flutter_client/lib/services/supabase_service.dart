@@ -37,12 +37,11 @@ class SupabaseService {
     required String email,
     required String password,
     required String displayName,
-    String role = 'member',
   }) {
     return client.auth.signUp(
       email: email,
       password: password,
-      data: {'display_name': displayName, 'role': role},
+      data: {'display_name': displayName},
     );
   }
 
@@ -52,18 +51,21 @@ class SupabaseService {
 
   Future<void> signOut() => client.auth.signOut();
 
-  // --- Projects & Progress View ---
+  // --- Projects & `project_progress` View ---
   Future<List<Map<String, dynamic>>> fetchProjects() async {
     final rows = await client
         .from('projects')
-        .select()
+        .select(
+          'project_id, owner_id, title, description, idea_text, repository_owner, repository_name',
+        )
         .order('created_at', ascending: false);
     return List<Map<String, dynamic>>.from(rows);
   }
 
   Future<Map<String, dynamic>> createProject({
     required String title,
-    required String description,
+    String? description,
+    String? ideaText,
     String? repositoryOwner,
     String? repositoryName,
   }) async {
@@ -76,41 +78,72 @@ class SupabaseService {
           'owner_id': uid,
           'title': title,
           'description': description,
+          'idea_text': ideaText,
           'repository_owner': repositoryOwner,
           'repository_name': repositoryName,
         })
-        .select()
+        .select(
+          'project_id, owner_id, title, description, idea_text, repository_owner, repository_name',
+        )
         .single();
 
-    final projectId = project['project_id'] ?? project['id'];
+    final projectId = project['project_id'];
     await client.from('project_members').upsert({
       'project_id': projectId,
       'user_id': uid,
-      'role': 'leader',
+      'role': 'owner',
     });
 
     return Map<String, dynamic>.from(project);
   }
 
-  /// Reads progress from the PostgreSQL view rather than computing in Dart.
+  /// Reads progress directly from the `project_progress(project_id, total, completed, percent)` view.
   Future<Map<String, dynamic>?> fetchProjectProgress(String projectId) async {
     final row = await client
-        .from('project_progress_view')
-        .select()
+        .from('project_progress')
+        .select('project_id, total, completed, percent')
         .eq('project_id', projectId)
         .maybeSingle();
     return row == null ? null : Map<String, dynamic>.from(row);
   }
 
-  // --- Tasks & Realtime ---
+  // --- Active Tasks & Draft Plan Review ---
   Future<List<Map<String, dynamic>>> fetchProjectTasks(String projectId) async {
     final rows = await client
         .from('tasks')
-        .select()
+        .select(
+          'task_id, project_id, phase_id, task_code, title, description, assigned_to, priority, status, due_date, estimated_effort, task_order, is_draft',
+        )
         .eq('project_id', projectId)
         .eq('is_draft', false)
         .order('task_order', ascending: true);
     return List<Map<String, dynamic>>.from(rows);
+  }
+
+  /// Loads `is_draft = true` phases & tasks strictly for the Plan Review screen.
+  Future<Map<String, List<Map<String, dynamic>>>> fetchDraftPlan(
+    String projectId,
+  ) async {
+    final phases = await client
+        .from('project_phases')
+        .select('phase_id, project_id, phase_name, phase_order, is_draft')
+        .eq('project_id', projectId)
+        .eq('is_draft', true)
+        .order('phase_order', ascending: true);
+
+    final tasks = await client
+        .from('tasks')
+        .select(
+          'task_id, project_id, phase_id, task_code, title, description, assigned_to, priority, status, due_date, estimated_effort, task_order, is_draft',
+        )
+        .eq('project_id', projectId)
+        .eq('is_draft', true)
+        .order('task_order', ascending: true);
+
+    return {
+      'phases': List<Map<String, dynamic>>.from(phases),
+      'tasks': List<Map<String, dynamic>>.from(tasks),
+    };
   }
 
   Future<void> updateTaskStatus({
@@ -123,17 +156,34 @@ class SupabaseService {
         .eq('task_id', taskId);
   }
 
+  // --- Realtime on `tasks` and `task_activity` ---
   RealtimeChannel subscribeToProjectFeed({
     required String projectId,
-    required void Function(PostgresChangePayload payload) onActivity,
+    required void Function(PostgresChangePayload payload) onChange,
   }) {
     return client
         .channel('project-feed-$projectId')
         .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'tasks',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'project_id',
+            value: projectId,
+          ),
+          callback: onChange,
+        )
+        .onPostgresChanges(
           event: PostgresChangeEvent.insert,
           schema: 'public',
           table: 'task_activity',
-          callback: onActivity,
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'project_id',
+            value: projectId,
+          ),
+          callback: onChange,
         )
         .onPostgresChanges(
           event: PostgresChangeEvent.insert,
@@ -144,7 +194,7 @@ class SupabaseService {
             column: 'project_id',
             value: projectId,
           ),
-          callback: onActivity,
+          callback: onChange,
         )
         .subscribe();
   }
@@ -157,15 +207,15 @@ class SupabaseService {
     required String contentType,
   }) async {
     final safeName = fileName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
-    final storagePath =
+    final filePath =
         '$projectId/${DateTime.now().millisecondsSinceEpoch}_$safeName';
 
     await client.storage.from(AppConfig.storageBucket).uploadBinary(
-          storagePath,
+          filePath,
           bytes,
           fileOptions: FileOptions(contentType: contentType, upsert: true),
         );
 
-    return storagePath;
+    return filePath;
   }
 }
